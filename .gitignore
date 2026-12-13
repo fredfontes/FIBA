@@ -1,0 +1,12 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+*.swp
+
+# Node / Build caches
+node_modules/
+.cache/
+dist/

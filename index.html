@@ -1,0 +1,1181 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>FIBA — Futebol Independente Brasileiro Amador 3D</title>
+  <meta name="description" content="Jogo de futsal arcade brasileiro em 3D Low-Poly HD com 20 clubes mascotes, Campeonato FIBA, Quadra de Bairro e Arena Clandestina Cyberpunk." />
+  <meta name="theme-color" content="#1d4ed8" />
+  <link rel="icon" type="image/svg+xml" href="./assets/fiba-logo.svg" />
+
+  <!-- Fontes Esportivas (mesmo padrão visual Arcade Street / PS2 Evoluído do NBU) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Russo+One&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,500,1,0&display=swap" rel="stylesheet" />
+
+  <style>
+    :root {
+      --bg: #060b18;
+      --panel: rgba(9, 17, 38, 0.64);
+      --panel-strong: rgba(8, 14, 30, 0.88);
+      --border: rgba(168, 198, 255, 0.28);
+      --text: #f8fafc;
+      --muted: #a6bddb;
+      --accent: #22c55e;
+      --accent-blue: #3b82f6;
+      --fire: #f97316;
+      --fire-deep: #ea580c;
+      --cyber: #ec4899;
+      --gold: #facc15;
+      --font-title: 'Russo One', Impact, sans-serif;
+      --font-ui: 'Barlow Condensed', 'Segoe UI', Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-ui);
+      letter-spacing: 0.02em;
+      user-select: none;
+    }
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(96, 165, 250, 0.45) rgba(15, 23, 42, 0.35);
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.35); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb {
+      background: linear-gradient(180deg, rgba(96, 165, 250, 0.55), rgba(59, 130, 246, 0.38));
+      border-radius: 999px;
+    }
+    .hidden { display: none !important; }
+    .mi {
+      font-family: 'Material Symbols Rounded';
+      font-weight: normal;
+      font-style: normal;
+      font-size: 20px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      white-space: nowrap;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mi-sm { font-size: 16px; }
+    .mi-lg { font-size: 26px; }
+
+    /* FUNDO DEMO 3D AO VIVO (PRETO & BRANCO) + FILTRO DE COR DA INTERFACE */
+    #bg-demo-layer { position: fixed; inset: 0; z-index: 1; overflow: hidden; }
+    #bg-demo-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      filter: grayscale(100%) contrast(1.16) brightness(0.92);
+    }
+    #bg-color-filter {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(circle at 50% 42%, rgba(22, 101, 52, 0.34), rgba(6, 13, 30, 0.70) 80%),
+        linear-gradient(135deg, rgba(16, 48, 124, 0.42), rgba(7, 15, 34, 0.58));
+      backdrop-filter: blur(1.2px);
+    }
+
+    /* CAMADA DE TELAS DE MENU */
+    .menu-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      padding: 20px 30px;
+      gap: 14px;
+      overflow: hidden;
+    }
+
+    /* BOTÕES GENÉRICOS — ESTILO ARCADE STREET / PS2 EVOLUÍDO */
+    .btn {
+      background: linear-gradient(180deg, rgba(18, 34, 72, 0.84), rgba(8, 16, 36, 0.90));
+      color: var(--text);
+      border: 1px solid rgba(168, 198, 255, 0.34);
+      border-radius: 5px;
+      padding: 8px 15px;
+      font-family: var(--font-ui);
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+    }
+    .btn:hover { background: rgba(37, 99, 235, 0.45); border-color: #fef08a; }
+    .btn.active {
+      background: linear-gradient(90deg, #c2410c, #ea580c 50%, #f59e0b 100%);
+      border-color: #fef08a;
+      color: #fff;
+      box-shadow: 0 0 16px rgba(249, 115, 22, 0.45);
+    }
+    .btn.campo.active { background: linear-gradient(90deg, #15803d, #22c55e); border-color: #bbf7d0; }
+    .btn.suburbio.active { background: linear-gradient(90deg, #b45309, #ea580c); border-color: #fed7aa; }
+    .btn.cyber.active { background: linear-gradient(90deg, #be185d, #ec4899); border-color: #fbcfe8; }
+    .btn.locked {
+      background: rgba(51, 65, 85, 0.55) !important;
+      border-color: rgba(148, 163, 184, 0.35) !important;
+      color: #94a3b8 !important;
+      filter: grayscale(0.85);
+      opacity: 0.78;
+      box-shadow: none !important;
+    }
+    .btn.locked:hover { opacity: 0.95; border-color: rgba(250, 204, 21, 0.65) !important; }
+    .quick-lock-toast {
+      position: fixed;
+      bottom: 88px;
+      left: 50%;
+      transform: translateX(-50%) skewX(-8deg) translateY(8px);
+      background: linear-gradient(90deg, rgba(15, 23, 42, 0.96), rgba(30, 41, 59, 0.96));
+      border: 2px solid var(--gold);
+      border-radius: 8px;
+      padding: 10px 22px;
+      font-family: var(--font-ui);
+      font-size: 14px;
+      font-weight: 800;
+      color: #fef08a;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      z-index: 40;
+      text-align: center;
+      max-width: 90vw;
+    }
+    .quick-lock-toast.show { opacity: 1; transform: translateX(-50%) skewX(-8deg) translateY(0); }
+    .btn-primary {
+      background: linear-gradient(90deg, #c2410c, #ea580c 50%, #f59e0b 100%);
+      border: 2px solid #fef08a;
+      padding: 11px 28px;
+      font-family: var(--font-title);
+      font-size: 15px;
+      font-weight: 400;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      box-shadow: 0 8px 26px rgba(249, 115, 22, 0.48);
+    }
+    .btn-primary:hover { filter: brightness(1.12); transform: translateY(-1px); }
+    .btn-gold {
+      background: linear-gradient(90deg, #ea580c, #f59e0b, #fde047);
+      border: 2px solid #ffffff;
+      color: #070d1c;
+      padding: 11px 26px;
+      font-family: var(--font-title);
+      font-size: 14px;
+      font-weight: 400;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      box-shadow: 0 8px 26px rgba(250, 204, 21, 0.40);
+    }
+    .btn-gold:hover { filter: brightness(1.08); transform: translateY(-1px); }
+    .btn-danger {
+      background: rgba(220, 38, 38, 0.22);
+      border-color: rgba(248, 113, 113, 0.45);
+      color: #fecaca;
+    }
+    .btn-danger:hover { background: rgba(220, 38, 38, 0.4); }
+
+    /* TELA INICIAL */
+    #title-screen { justify-content: space-between; align-items: stretch; padding: 0; gap: 0; }
+    .title-slash-bg {
+      position: absolute; inset: 0; pointer-events: none; z-index: 0;
+      background:
+        linear-gradient(112deg, rgba(8, 17, 40, 0.84) 0%, rgba(11, 24, 58, 0.74) 38%, rgba(249, 115, 22, 0.38) 38.4%, rgba(250, 204, 21, 0.14) 39.2%, transparent 40.5%),
+        radial-gradient(circle at 74% 50%, rgba(34, 197, 94, 0.16), transparent 52%);
+    }
+    .title-top-bar {
+      position: relative; z-index: 2; display: flex; justify-content: flex-end; align-items: center;
+      padding: 16px 28px 0; gap: 12px;
+    }
+    .title-ribbon-tag {
+      background: linear-gradient(90deg, rgba(12, 24, 54, 0.92), rgba(20, 38, 82, 0.88));
+      border: 1px solid rgba(250, 204, 21, 0.55);
+      padding: 6px 20px; transform: skewX(-14deg);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    }
+    .title-ribbon-tag > div {
+      transform: skewX(14deg); display: flex; align-items: center; gap: 12px;
+      font-family: var(--font-title); font-size: 13px; letter-spacing: 0.08em; color: #f8fafc;
+    }
+    .title-ribbon-tag b { color: var(--gold); }
+    .title-main-grid {
+      position: relative; z-index: 2; flex: 1;
+      display: grid; grid-template-columns: minmax(340px, 440px) 1fr;
+      align-items: center; padding: 0 42px; gap: 28px; min-height: 0;
+    }
+    .title-left-col {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      width: 100%; max-width: 390px; gap: 14px;
+    }
+    .title-logo {
+      width: clamp(170px, 27vh, 260px); max-height: 30vh; height: auto;
+      object-fit: contain; flex-shrink: 0;
+      filter: drop-shadow(0 14px 28px rgba(0, 0, 0, 0.65));
+    }
+    .main-menu-list { width: 100%; max-width: 390px; display: flex; flex-direction: column; gap: 10px; }
+    .menu-item-btn {
+      width: 100%; padding: 12px 22px; border-radius: 6px;
+      font-family: var(--font-title); font-size: 18px; font-weight: 400;
+      letter-spacing: 0.06em; text-transform: uppercase;
+      display: flex; align-items: center; justify-content: space-between;
+      background: linear-gradient(180deg, rgba(18, 36, 78, 0.86), rgba(8, 16, 38, 0.92));
+      border: 2px solid rgba(148, 187, 255, 0.38); border-left: 5px solid var(--gold);
+      color: #f8fafc; cursor: pointer; transform: skewX(-12deg);
+      transition: all 0.16s ease; text-decoration: none;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.42);
+    }
+    .menu-item-btn > * { transform: skewX(12deg); }
+    .menu-item-btn:hover, .menu-item-btn.kbd-active {
+      background: linear-gradient(90deg, #c2410c, #ea580c 45%, #f59e0b 100%) !important;
+      border-color: #fef08a !important; border-left-color: #ffffff !important;
+      color: #ffffff !important; outline: none !important;
+      box-shadow: 0 0 28px rgba(249, 115, 22, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.45) !important;
+      transform: skewX(-12deg) translateX(10px) scale(1.02) !important;
+    }
+    .menu-item-btn.featured { border-left-color: #f97316; }
+    .menu-item-left { display: inline-flex; align-items: center; gap: 10px; }
+    .menu-pill {
+      font-family: var(--font-ui); font-size: 11px; font-weight: 800; padding: 2px 8px;
+      border-radius: 4px; background: rgba(0, 0, 0, 0.36); color: #fef08a; letter-spacing: 0.05em;
+    }
+    .title-right-showcase {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 10px; padding: 12px 24px; text-align: center;
+    }
+    .title-club-name {
+      font-family: var(--font-title); font-size: 36px; letter-spacing: 0.05em;
+      text-transform: uppercase; color: #ffffff;
+      text-shadow: 0 4px 20px rgba(0, 0, 0, 0.8), 0 0 24px rgba(249, 115, 22, 0.35);
+      line-height: 1.05;
+    }
+    .title-club-sub {
+      font-size: 14px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase;
+      color: #fde047; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85);
+    }
+    .title-club-shield { filter: drop-shadow(0 16px 32px rgba(0, 0, 0, 0.72)); margin: 4px 0; }
+    .title-shield-nav { display: flex; align-items: center; justify-content: center; gap: 22px; }
+
+    /* JUKEBOX NO CANTO INFERIOR DIREITO DA HOME */
+    .home-jukebox {
+      position: fixed;
+      right: 24px;
+      bottom: 20px;
+      z-index: 15;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 9px 14px;
+      background: linear-gradient(135deg, rgba(10, 20, 46, 0.92), rgba(7, 13, 28, 0.94));
+      border: 1px solid rgba(250, 204, 21, 0.48);
+      border-left: 4px solid var(--fire);
+      border-radius: 8px;
+      transform: skewX(-10deg);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(8px);
+    }
+    .home-jukebox > * { transform: skewX(10deg); }
+    .jb-eq { display: flex; align-items: flex-end; gap: 2.5px; height: 18px; }
+    .jb-eq span {
+      width: 3px; background: linear-gradient(180deg, #fde047, #f97316); border-radius: 2px;
+      animation: jbBounce 0.7s ease-in-out infinite alternate;
+    }
+    .jb-eq span:nth-child(1) { height: 7px; animation-delay: 0s; }
+    .jb-eq span:nth-child(2) { height: 15px; animation-delay: 0.18s; }
+    .jb-eq span:nth-child(3) { height: 10px; animation-delay: 0.34s; }
+    .jb-eq span:nth-child(4) { height: 17px; animation-delay: 0.10s; }
+    .home-jukebox.muted .jb-eq span { animation: none; height: 4px; opacity: 0.45; }
+    @keyframes jbBounce { from { transform: scaleY(0.35); } to { transform: scaleY(1); } }
+    .jb-info { display: flex; flex-direction: column; min-width: 175px; max-width: 240px; }
+    .jb-label { font-size: 10px; font-weight: 800; letter-spacing: 0.08em; color: var(--gold); text-transform: uppercase; }
+    .jb-track { font-family: var(--font-title); font-size: 13px; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .jb-controls { display: flex; align-items: center; gap: 5px; }
+    .jb-btn {
+      width: 30px; height: 30px; border-radius: 5px;
+      border: 1px solid rgba(168, 198, 255, 0.36);
+      border-bottom: 3px solid rgba(7, 13, 28, 0.9);
+      background: linear-gradient(180deg, rgba(30, 52, 98, 0.92), rgba(14, 24, 52, 0.96));
+      color: #f8fafc; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+      box-shadow: 0 3px 6px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      transition: all 0.12s ease;
+    }
+    .jb-btn:hover { background: linear-gradient(180deg, rgba(45, 76, 138, 0.96), rgba(20, 36, 74, 0.98)); border-color: #fef08a; }
+    .jb-btn:active,
+    .jb-btn.pressed {
+      transform: translateY(2px);
+      border-bottom-width: 1px;
+      border-color: var(--gold);
+      background: linear-gradient(180deg, #9a3412, #ea580c);
+      color: #fef08a;
+      box-shadow: inset 0 3px 7px rgba(0, 0, 0, 0.65), 0 0 10px rgba(249, 115, 22, 0.55);
+    }
+
+    /* HEADER DAS SUB-TELAS */
+    .sub-header {
+      display: flex; align-items: center; justify-content: space-between;
+      background: linear-gradient(90deg, rgba(10, 20, 46, 0.88), rgba(16, 32, 68, 0.72), rgba(234, 88, 12, 0.22));
+      border: 1px solid rgba(168, 198, 255, 0.32); border-left: 5px solid var(--fire);
+      border-bottom: 2px solid rgba(249, 115, 22, 0.65); border-radius: 8px;
+      padding: 10px 18px; backdrop-filter: blur(10px);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    }
+    .sub-header-left { display: flex; align-items: center; gap: 14px; }
+    .sub-header-left img { width: auto; height: 48px; object-fit: contain; filter: drop-shadow(0 4px 10px rgba(0,0,0,0.5)); }
+    .sub-header h2 { font-family: var(--font-title); font-size: 20px; font-weight: 400; letter-spacing: 0.06em; text-transform: uppercase; color: #fff; }
+    .sub-header p { font-size: 13px; color: #fde047; font-weight: 700; letter-spacing: 0.04em; }
+
+    /* SELEÇÃO DE TIMES VERSUS & CAMPEONATO */
+    .versus-body { display: grid; grid-template-columns: 1fr auto 1fr; align-items: stretch; gap: 16px; flex: 1; min-height: 0; }
+    .single-select-body { display: flex; align-items: stretch; justify-content: center; flex: 1; min-height: 0; }
+    .single-select-body .team-showcase { width: 100%; max-width: 600px; }
+    .vs-divider { display: flex; align-items: center; justify-content: center; }
+    .vs-badge {
+      width: 58px; height: 58px; border-radius: 50%;
+      background: linear-gradient(135deg, #facc15, #f97316); color: #0b1120;
+      font-family: var(--font-title); font-size: 21px;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 0 28px rgba(250, 204, 21, 0.45); border: 3px solid rgba(255, 255, 255, 0.85);
+    }
+    .team-showcase {
+      background: linear-gradient(160deg, rgba(10, 20, 46, 0.76), rgba(7, 13, 28, 0.82));
+      border: 2px solid rgba(168, 198, 255, 0.28); border-top: 3px solid var(--fire);
+      border-radius: 10px; padding: 14px 18px;
+      display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+      gap: 8px; backdrop-filter: blur(8px);
+      background-image: radial-gradient(circle at 50% 34%, var(--club-glow, rgba(249,115,22,0.22)), transparent 64%);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+    }
+    .team-showcase.kbd-focus {
+      border-color: var(--gold);
+      box-shadow: 0 0 32px rgba(249, 115, 22, 0.45), inset 0 0 24px rgba(250, 204, 21, 0.10);
+    }
+    .option-group.kbd-active {
+      outline: 2px solid var(--gold);
+      outline-offset: 4px;
+      border-radius: 8px;
+      background: rgba(249, 115, 22, 0.18);
+      padding: 3px 6px;
+    }
+    .kbd-active {
+      outline: 2px solid var(--gold) !important;
+      outline-offset: 2px;
+      box-shadow: 0 0 22px rgba(250, 204, 21, 0.38) !important;
+    }
+    .opt-row.kbd-active {
+      background: rgba(59, 130, 246, 0.24);
+      border-radius: 8px;
+      padding: 6px 8px;
+      margin: -6px -8px;
+    }
+    .showcase-side-tag {
+      width: 100%; display: flex; align-items: center; justify-content: space-between;
+      font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #93c5fd; font-weight: 800;
+    }
+    .kit-pill { padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 800; background: rgba(255, 255, 255, 0.1); color: #e2e8f0; }
+    .kit-pill.reserve { background: rgba(250, 204, 21, 0.22); color: #fde047; border: 1px solid rgba(250, 204, 21, 0.45); }
+    .showcase-name-block { text-align: center; }
+    .showcase-name { font-family: var(--font-title); font-size: 25px; letter-spacing: 0.05em; line-height: 1.05; }
+    .showcase-mascot { font-size: 12px; color: var(--muted); font-weight: 700; margin-top: 2px; }
+    .showcase-shield-row { display: flex; align-items: center; justify-content: center; gap: 24px; width: 100%; }
+    .arrow-nav-btn {
+      width: 42px; height: 42px; border-radius: 50%;
+      background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #fff; font-size: 17px; font-weight: 900; cursor: pointer;
+      display: flex; align-items: center; justify-content: center; transition: all 0.14s ease;
+    }
+    .arrow-nav-btn:hover { background: var(--accent-blue); border-color: #93c5fd; transform: scale(1.08); }
+    .showcase-shield-big { filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.55)); }
+    .showcase-stars-row { display: flex; align-items: center; justify-content: center; gap: 4px; margin-top: 2px; }
+    .star-icon { width: 20px; height: 20px; display: inline-block; filter: drop-shadow(0 2px 5px rgba(250, 204, 21, 0.35)); }
+    .ovr-badge {
+      margin-left: 6px;
+      background: rgba(250, 204, 21, 0.18); border: 1px solid rgba(250, 204, 21, 0.55);
+      color: var(--gold); font-size: 12px; font-weight: 900; padding: 2px 8px; border-radius: 7px;
+    }
+    .showcase-skills {
+      width: 100%; max-width: 430px; display: flex; flex-direction: column; gap: 5px;
+      background: rgba(0, 0, 0, 0.28); border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 10px; padding: 9px 12px;
+    }
+    .skill-row { display: grid; grid-template-columns: 76px 1fr 28px; align-items: center; gap: 8px; font-size: 11px; font-weight: 800; text-transform: uppercase; }
+    .skill-name { color: #cbd5e1; }
+    .skill-track {
+      height: 11px; background: rgba(7, 13, 28, 0.72); border: 1px solid rgba(250, 204, 21, 0.34);
+      transform: skewX(-16deg); overflow: hidden; position: relative;
+    }
+    .skill-fill {
+      height: 100%; background: linear-gradient(90deg, #ea580c, #f97316 55%, #fde047 100%) !important;
+      box-shadow: 0 0 12px rgba(249, 115, 22, 0.55); transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .skill-track::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: repeating-linear-gradient(90deg, transparent 0 18%, rgba(7, 13, 28, 0.85) 18% 20%);
+      pointer-events: none;
+    }
+    .skill-val { text-align: right; color: #f8fafc; font-size: 11px; }
+    .mini-strip { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; max-width: 400px; }
+    .mini-club-btn {
+      width: 34px; height: 34px; border-radius: 7px;
+      background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.12);
+      cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 2px; transition: all 0.14s ease;
+    }
+    .mini-club-btn:hover { background: rgba(255, 255, 255, 0.16); transform: translateY(-2px); }
+    .mini-club-btn.active { background: rgba(59, 130, 246, 0.32); border-color: #60a5fa; transform: scale(1.08); }
+
+    .lobby-footer {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+      background: linear-gradient(90deg, rgba(9, 18, 42, 0.88), rgba(14, 28, 62, 0.78), rgba(234, 88, 12, 0.20));
+      border: 1px solid rgba(168, 198, 255, 0.28); border-top: 2px solid rgba(249, 115, 22, 0.72);
+      border-radius: 8px; padding: 12px 18px; backdrop-filter: blur(10px);
+    }
+    .option-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .option-label { font-size: 11px; color: var(--muted); font-weight: 800; text-transform: uppercase; margin-right: 4px; }
+
+    /* CAMPEONATO FIBA: GRUPOS & MATA-MATA */
+    .tourney-hub {
+      flex: 1; min-height: 0; display: grid; grid-template-columns: 1.55fr 1fr; gap: 14px;
+      overflow: hidden;
+    }
+    .groups-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 10px; overflow-y: auto; padding-right: 4px;
+    }
+    .group-card {
+      background: var(--panel-strong); border: 1px solid var(--border); border-top: 3px solid var(--accent-blue);
+      border-radius: 10px; padding: 10px 12px;
+    }
+    .group-card h3 {
+      font-family: var(--font-title); font-size: 13px; color: var(--gold); margin-bottom: 6px;
+      display: flex; justify-content: space-between;
+    }
+    .standings-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .standings-table th { text-align: left; color: var(--muted); font-size: 10px; padding: 3px 4px; border-bottom: 1px solid rgba(255,255,255,0.12); }
+    .standings-table td { padding: 4px 4px; border-bottom: 1px solid rgba(255,255,255,0.05); font-weight: 700; }
+    .standings-table tr.qual td:first-child { border-left: 3px solid #22c55e; padding-left: 6px; }
+    .standings-table tr.user-row { background: rgba(250, 204, 21, 0.16); color: #fef08a; }
+    .tourney-right-col {
+      display: flex; flex-direction: column; gap: 12px; overflow-y: auto;
+      background: var(--panel-strong); border: 1px solid var(--border); border-top: 3px solid var(--fire);
+      border-radius: 10px; padding: 14px;
+    }
+    .next-match-card {
+      background: rgba(0, 0, 0, 0.40); border: 1px solid rgba(250, 204, 21, 0.35);
+      border-radius: 10px; padding: 14px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center;
+    }
+    .next-match-shields { display: flex; align-items: center; gap: 14px; font-family: var(--font-title); font-size: 18px; color: var(--gold); }
+    .ko-list { display: flex; flex-direction: column; gap: 8px; }
+    .ko-match {
+      background: rgba(7, 13, 28, 0.85); border: 1px solid rgba(148, 187, 255, 0.25);
+      border-radius: 8px; padding: 7px 10px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 700;
+    }
+    .ko-match.user-m { border-color: var(--gold); }
+
+    /* OPÇÕES */
+    .options-grid {
+      flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 16px;
+      max-width: 1060px; width: 100%; margin: 0 auto; align-content: start;
+    }
+    .opt-card {
+      background: linear-gradient(160deg, rgba(10, 20, 46, 0.78), rgba(7, 13, 28, 0.84));
+      border: 1px solid rgba(168, 198, 255, 0.28); border-top: 3px solid var(--fire);
+      border-radius: 10px; padding: 18px 20px; display: flex; flex-direction: column; gap: 14px;
+      backdrop-filter: blur(12px);
+    }
+    .opt-card h3 {
+      font-family: var(--font-title); font-size: 15px; text-transform: uppercase; letter-spacing: 0.07em;
+      color: var(--gold); border-bottom: 1px solid rgba(249, 115, 22, 0.35); padding-bottom: 8px;
+    }
+    .opt-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; font-weight: 700; }
+    .opt-sub { font-size: 11px; color: var(--muted); font-weight: 600; display: block; margin-top: 2px; }
+    .opt-slider-wrap { display: flex; align-items: center; gap: 10px; }
+    .opt-slider-wrap input[type="range"] { width: 115px; accent-color: var(--accent-blue); cursor: pointer; }
+    .opt-val { font-size: 11px; font-weight: 800; color: #cbd5e1; width: 34px; text-align: right; }
+
+    /* MATCH SCREEN & HUD */
+    #match-screen { position: fixed; inset: 0; z-index: 20; background: #070d1c; }
+    #game-canvas { position: fixed; inset: 0; }
+    #game-canvas.filter-ps2 { filter: contrast(1.08) saturate(1.18); }
+    #game-canvas.filter-pixel canvas { image-rendering: pixelated; }
+    #game-canvas.filter-psx { filter: contrast(1.16) saturate(0.92); }
+
+    .scoreboard { position: fixed; top: 14px; left: 18px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; z-index: 25; }
+    .scoreboard-bar {
+      display: flex; align-items: stretch;
+      background: linear-gradient(180deg, rgba(18, 28, 52, 0.94), rgba(7, 13, 28, 0.96));
+      border: 2px solid rgba(186, 214, 255, 0.55); border-bottom: 3px solid var(--fire);
+      border-radius: 6px; transform: skewX(-12deg);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.60); overflow: hidden;
+    }
+    .sb-team {
+      display: flex; align-items: center; gap: 9px; padding: 6px 14px;
+      background: linear-gradient(135deg, var(--team-col, #1d4ed8), rgba(8, 16, 36, 0.88));
+    }
+    .sb-team > * { transform: skewX(12deg); }
+    .sb-vs {
+      display: flex; align-items: center; justify-content: center; padding: 0 8px;
+      background: rgba(7, 13, 28, 0.95); font-family: var(--font-title); font-size: 13px; color: var(--gold);
+    }
+    .sb-vs span { transform: skewX(12deg); }
+    .sb-name { font-family: var(--font-title); font-size: 14px; letter-spacing: 0.04em; }
+    .sb-meta { font-size: 11px; font-weight: 800; color: #e2e8f0; opacity: 0.88; }
+    .sb-score { font-family: var(--font-title); font-size: 30px; min-width: 30px; text-align: center; }
+    .sb-sub-row { display: flex; align-items: center; gap: 8px; margin-left: 10px; }
+    .sb-clock {
+      background: rgba(8, 15, 32, 0.92); border: 1px solid rgba(148, 187, 255, 0.35);
+      transform: skewX(-12deg); border-radius: 4px; padding: 3px 12px;
+      font-family: var(--font-title); font-size: 14px; color: var(--gold); display: flex; gap: 8px;
+    }
+    .sb-clock span { transform: skewX(12deg); }
+    .hud-mode-tag {
+      font-size: 11px; font-weight: 800; letter-spacing: 0.08em; padding: 3px 12px;
+      transform: skewX(-12deg); border-radius: 4px; text-transform: uppercase; border: 1px solid rgba(255, 255, 255, 0.25);
+    }
+    .hud-mode-tag.oficial { background: linear-gradient(90deg, #1d4ed8, #2563eb); }
+    .hud-mode-tag.campo { background: linear-gradient(90deg, #15803d, #22c55e); }
+    .hud-mode-tag.suburbio { background: linear-gradient(90deg, #15803d, #16a34a); }
+    .hud-mode-tag.clandestino { background: linear-gradient(90deg, #db2777, #9333ea); }
+
+    #hud-radar {
+      position: fixed;
+      right: 22px;
+      bottom: 62px;
+      width: 210px;
+      height: 126px;
+      border-radius: 6px;
+      border: 2px solid rgba(250, 204, 21, 0.55);
+      background: rgba(12, 46, 24, 0.82);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+      z-index: 25;
+      pointer-events: none;
+    }
+
+    .tactic-select {
+      background: rgba(8, 16, 36, 0.92);
+      color: #fef08a;
+      border: 1px solid rgba(250, 204, 21, 0.55);
+      border-radius: 5px;
+      padding: 6px 10px;
+      font-family: var(--font-title);
+      font-size: 12px;
+      letter-spacing: 0.05em;
+      cursor: pointer;
+    }
+
+    .top-actions { position: fixed; top: 16px; right: 18px; display: flex; gap: 8px; z-index: 25; }
+
+    .stamina-box {
+      position: fixed; bottom: 20px; left: 22px;
+      background: linear-gradient(180deg, rgba(16, 26, 52, 0.92), rgba(7, 13, 28, 0.95));
+      border: 2px solid rgba(249, 115, 22, 0.85); border-radius: 5px; padding: 6px 12px; width: 255px;
+      transform: skewX(-14deg); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+      display: flex; flex-direction: column; gap: 4px; z-index: 25;
+    }
+    .stamina-top { transform: skewX(14deg); display: flex; justify-content: space-between; font-size: 11px; font-weight: 800; color: #fef08a; }
+    .stamina-track { height: 10px; background: rgba(0, 0, 0, 0.65); border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 2px; overflow: hidden; }
+    #hud-stamina-fill { width: 100%; height: 100%; background: linear-gradient(90deg, #dc2626, #f97316 45%, #fde047 85%, #ffffff); transition: width 0.08s linear; }
+
+    .shot-meter {
+      position: fixed; bottom: 84px; left: 50%; transform: translateX(-50%) skewX(-12deg);
+      width: 260px; background: rgba(7, 13, 28, 0.92); border: 2px solid rgba(147, 197, 253, 0.65);
+      border-radius: 6px; padding: 6px 10px 8px; opacity: 0; pointer-events: none; transition: opacity 0.12s ease; z-index: 27;
+    }
+    .shot-meter.show { opacity: 1; }
+    .shot-meter-top { display: flex; justify-content: space-between; font-family: var(--font-title); font-size: 11px; color: #e2e8f0; margin-bottom: 4px; transform: skewX(12deg); }
+    .shot-meter-track { height: 10px; background: rgba(255, 255, 255, 0.14); border-radius: 3px; overflow: hidden; }
+    #hud-shot-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #22c55e, #facc15 65%, #ef4444); }
+
+    .hud-banner {
+      position: fixed; top: 108px; left: 50%; transform: translateX(-50%) skewX(-10deg) scale(0.88);
+      padding: 10px 28px; border-radius: 6px; font-family: var(--font-title); font-size: 24px;
+      letter-spacing: 0.06em; text-transform: uppercase; opacity: 0; pointer-events: none;
+      transition: all 0.18s cubic-bezier(0.22, 1, 0.36, 1); z-index: 26;
+      text-shadow: 0 3px 10px rgba(0, 0, 0, 0.8); box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
+    }
+    .hud-banner.show { opacity: 1; transform: translateX(-50%) skewX(-10deg) scale(1); }
+    .hud-banner.tone-info { background: linear-gradient(90deg, #0f2557, #1d4ed8); border: 2px solid #93c5fd; color: #fff; }
+    .hud-banner.tone-goal { background: linear-gradient(90deg, #15803d, #22c55e, #facc15); border: 2px solid #ffffff; color: #070d1c; text-shadow: none; }
+    .hud-banner.tone-foul { background: linear-gradient(90deg, #b91c1c, #ef4444); border: 2px solid #fecaca; color: #fff; }
+
+    .hud-player-tag {
+      position: fixed;
+      left: 0;
+      top: 0;
+      transform: translate(-50%, -50%);
+      font-family: var(--font-title);
+      font-size: 13px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: #ffffff;
+      text-shadow:
+        -1.5px -1.5px 0 #070d1c,
+         1.5px -1.5px 0 #070d1c,
+        -1.5px  1.5px 0 #070d1c,
+         1.5px  1.5px 0 #070d1c,
+         0 3px 8px rgba(0, 0, 0, 0.85);
+      white-space: nowrap;
+      pointer-events: none;
+      z-index: 24;
+    }
+
+    .hud-countdown {
+      position: fixed; top: 44%; left: 50%; transform: translate(-50%, -50%) skewX(-10deg) scale(0.85);
+      font-family: var(--font-title); font-size: clamp(64px, 11vw, 120px); color: #fef08a;
+      text-shadow: 0 6px 0 #1e3a8a, 0 14px 36px rgba(0, 0, 0, 0.82); pointer-events: none; opacity: 0; z-index: 30;
+    }
+    .hud-countdown.show { opacity: 1; transform: translate(-50%, -50%) skewX(-10deg) scale(1); }
+
+    /* SPLASH DE PLACAR GRANDE NO MEIO DA TELA APÓS O GOL */
+    .goal-splash {
+      position: fixed;
+      top: 46%;
+      left: 50%;
+      transform: translate(-50%, -50%) skewX(-10deg) scale(0.86);
+      z-index: 32;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.22s ease, transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+      background: linear-gradient(135deg, rgba(8, 16, 38, 0.94), rgba(15, 30, 68, 0.92));
+      border: 3px solid var(--gold);
+      border-bottom: 5px solid var(--fire);
+      border-radius: 12px;
+      padding: 16px 34px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.78), 0 0 36px rgba(250, 204, 21, 0.35);
+      text-align: center;
+    }
+    .goal-splash.show {
+      opacity: 1;
+      transform: translate(-50%, -50%) skewX(-10deg) scale(1);
+    }
+    .goal-splash > * { transform: skewX(10deg); }
+    .goal-splash-tag {
+      font-family: var(--font-title);
+      font-size: 20px;
+      letter-spacing: 0.14em;
+      color: var(--gold);
+      margin-bottom: 8px;
+      text-shadow: 0 3px 12px rgba(0, 0, 0, 0.75);
+    }
+    .goal-splash-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 20px;
+    }
+    .goal-splash-team {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-title);
+      font-size: 24px;
+      color: #ffffff;
+    }
+    .goal-splash-score {
+      font-family: var(--font-title);
+      font-size: 56px;
+      line-height: 1;
+      color: #ffffff;
+      text-shadow: 0 4px 16px rgba(0, 0, 0, 0.85);
+      min-width: 44px;
+    }
+    .goal-splash-x {
+      font-family: var(--font-title);
+      font-size: 28px;
+      color: var(--fire);
+    }
+
+    .controls-bar {
+      position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+      background: rgba(10, 15, 28, 0.86); backdrop-filter: blur(8px);
+      border: 1px solid var(--border); border-radius: 10px; padding: 6px 14px;
+      display: flex; gap: 10px; flex-wrap: wrap; justify-content: center;
+      font-size: 11px; color: #cbd5e1; z-index: 25;
+    }
+    .controls-bar kbd { background: rgba(255, 255, 255, 0.14); padding: 2px 6px; border-radius: 4px; font-weight: 800; color: #fff; font-family: inherit; }
+
+    #match-end-modal, #pause-modal {
+      position: fixed; inset: 0; background: rgba(5, 8, 16, 0.74); backdrop-filter: blur(6px);
+      display: flex; align-items: center; justify-content: center; z-index: 35;
+    }
+    .modal-card {
+      background: var(--panel-strong); border: 1px solid var(--border); border-radius: 16px;
+      padding: 26px 32px; text-align: center; display: flex; flex-direction: column; gap: 14px;
+      min-width: 370px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+    }
+    .modal-card h2 { font-family: var(--font-title); font-size: 22px; color: var(--gold); }
+    .modal-card p { font-size: 16px; font-weight: 700; }
+    .match-stats-table {
+      width: 100%; background: rgba(6, 11, 24, 0.72); border: 1px solid rgba(168, 198, 255, 0.22);
+      border-top: 2px solid var(--fire); border-radius: 10px; padding: 10px 14px;
+      display: flex; flex-direction: column; gap: 6px; font-size: 13px;
+    }
+    .ms-row { display: grid; grid-template-columns: 56px 1fr 56px; align-items: center; text-align: center; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 4px; }
+    .ms-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .ms-label { color: var(--muted); font-weight: 800; text-transform: uppercase; font-size: 11px; }
+    .ms-val { font-family: var(--font-title); font-size: 15px; color: #fff; }
+    .ms-val.lead { color: var(--gold); }
+
+    /* TOUCH MOBILE */
+    #mobile-controls { display: none; position: fixed; inset: 0; pointer-events: none; z-index: 28; touch-action: none; }
+    .touch-joystick-zone {
+      position: absolute; left: 22px; bottom: 24px; width: 130px; height: 130px; border-radius: 50%;
+      background: rgba(9, 17, 36, 0.46); border: 2px solid rgba(148, 187, 255, 0.36);
+      pointer-events: auto; display: flex; align-items: center; justify-content: center;
+    }
+    .touch-joystick-knob {
+      width: 52px; height: 52px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #60a5fa, #1d4ed8); border: 2px solid rgba(255,255,255,0.8);
+      pointer-events: none;
+    }
+    .touch-actions-cluster {
+      position: absolute; right: 18px; bottom: 20px; display: grid;
+      grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(2, 56px); gap: 9px; pointer-events: auto;
+    }
+    .touch-btn {
+      width: 56px; height: 56px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.55);
+      background: rgba(11, 20, 42, 0.72); color: #fff; font-family: var(--font-title); font-size: 10px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+    }
+    .touch-btn b { font-size: 14px; }
+    .touch-btn.t-shoot { background: rgba(234, 88, 12, 0.85); }
+    .touch-btn.t-pass { background: rgba(22, 163, 74, 0.82); }
+    .touch-btn.t-steal { background: rgba(37, 99, 235, 0.82); }
+    .touch-btn.t-sprint { background: rgba(8, 145, 178, 0.80); }
+    .touch-btn.t-special { background: rgba(219, 39, 119, 0.82); }
+
+    @media (max-width: 960px), (pointer: coarse) {
+      #mobile-controls { display: block; }
+      .controls-bar { display: none !important; }
+      .title-main-grid { grid-template-columns: 1fr; justify-items: center; padding: 14px 18px; }
+      .title-right-showcase { display: none; }
+      .versus-body { grid-template-columns: 1fr; overflow-y: auto; }
+      .tourney-hub { grid-template-columns: 1fr; overflow-y: auto; }
+      .groups-grid { grid-template-columns: 1fr; }
+      .options-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <!-- FUNDO 3D DEMO AO VIVO (IA x IA) + FILTRO DE COR -->
+  <div id="bg-demo-layer">
+    <div id="bg-demo-canvas"></div>
+    <div id="bg-color-filter"></div>
+  </div>
+
+  <!-- 1. TELA INICIAL -->
+  <section id="title-screen" class="menu-screen">
+    <div class="title-slash-bg"></div>
+
+    <div class="title-top-bar">
+      <div class="title-ribbon-tag">
+        <div>
+          <span class="mi mi-sm" style="color:var(--gold);">emoji_events</span>
+          <span>TÍTULOS: <b id="stat-titles">0</b></span>
+          <span>V: <b id="stat-wins">0</b></span>
+          <span>E: <b id="stat-draws">0</b></span>
+          <span>D: <b id="stat-losses">0</b></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="title-main-grid">
+      <div class="title-left-col">
+        <img src="./assets/fiba-logo.svg" alt="Logo FIBA" class="title-logo" />
+        <div class="main-menu-list">
+          <button id="btn-menu-quick" class="menu-item-btn featured">
+            <span class="menu-item-left"><span class="mi">sports_soccer</span> Partida Rápida</span>
+            <span class="menu-pill">VERSUS</span>
+          </button>
+          <button id="btn-menu-tourney" class="menu-item-btn">
+            <span class="menu-item-left"><span class="mi">emoji_events</span> Campeonato FIBA</span>
+            <span class="menu-pill" id="tourney-status-pill">20 TIMES</span>
+          </button>
+          <button id="btn-menu-options" class="menu-item-btn">
+            <span class="menu-item-left"><span class="mi">tune</span> Opções</span>
+            <span class="menu-pill">CONFIG</span>
+          </button>
+          <a href="./studio.html" class="menu-item-btn">
+            <span class="menu-item-left"><span class="mi">palette</span> Estúdio 3D</span>
+            <span class="menu-pill">CLUBES &amp; ATLETAS</span>
+          </a>
+        </div>
+      </div>
+
+      <div class="title-right-showcase" id="title-club-preview"></div>
+    </div>
+
+    <!-- Jukebox no canto inferior direito -->
+    <div class="home-jukebox" id="home-jukebox">
+      <div class="jb-eq" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+      <div class="jb-info">
+        <span class="jb-label">JUKEBOX FIBA</span>
+        <span class="jb-track" id="jb-track-name">kurtabble - Breakin Doll</span>
+      </div>
+      <div class="jb-controls">
+        <button class="jb-btn" id="jb-prev-btn" title="Voltar faixa"><span class="mi mi-sm">skip_previous</span></button>
+        <button class="jb-btn" id="jb-pause-btn" title="Pausar música"><span class="mi mi-sm">pause</span></button>
+        <button class="jb-btn pressed" id="jb-play-btn" title="Tocar música"><span class="mi mi-sm">play_arrow</span></button>
+        <button class="jb-btn" id="jb-next-btn" title="Próxima faixa"><span class="mi mi-sm">skip_next</span></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. PARTIDA RÁPIDA (VERSUS CLÁSSICO) -->
+  <section id="quick-screen" class="menu-screen hidden">
+    <header class="sub-header">
+      <div class="sub-header-left">
+        <img src="./assets/fiba-logo.svg" alt="FIBA" />
+        <div>
+          <h2>Partida Rápida — Seleção de Clubes</h2>
+          <p>Escolha Campo (11×11), Quadra (Futsal 5×5) ou libere Bairro e Cyberpunk (Sem Regras) no Campeonato</p>
+        </div>
+      </div>
+      <button class="btn" data-nav="title"><span class="mi mi-sm">arrow_back</span> Menu Inicial</button>
+    </header>
+
+    <div class="versus-body">
+      <div class="team-showcase" id="home-showcase"></div>
+      <div class="vs-divider"><div class="vs-badge">VS</div></div>
+      <div class="team-showcase" id="away-showcase"></div>
+    </div>
+
+    <footer class="lobby-footer">
+      <div class="option-group">
+        <span class="option-label"><span class="mi mi-sm">stadium</span> Arena:</span>
+        <button class="btn campo active" data-arena="campo">Campo (11×11)</button>
+        <button class="btn" data-arena="quadra">Quadra (5×5)</button>
+        <button class="btn suburbio locked" data-arena="suburbio" title="Chegue à Final do Campeonato para liberar"><span class="mi mi-sm">lock</span> Bairro</button>
+        <button class="btn cyber locked" data-arena="clandestino" title="Vença o Campeonato (1º lugar) para liberar"><span class="mi mi-sm">lock</span> Cyberpunk</button>
+      </div>
+      <div class="option-group" id="quick-format-group">
+        <span class="option-label"><span class="mi mi-sm">groups</span> Jogadores:</span>
+        <button class="btn active" data-format="5v5">5×5</button>
+        <button class="btn" data-format="3v3">3×3</button>
+      </div>
+      <div class="option-group" id="quick-tactic-group">
+        <span class="option-label"><span class="mi mi-sm">schema</span> Tática (11×11):</span>
+        <select id="quick-formation-select" class="tactic-select" aria-label="Formação Tática">
+          <option value="4-3-3">4-3-3</option>
+          <option value="4-4-2">4-4-2</option>
+          <option value="4-2-4">4-2-4</option>
+          <option value="4-5-1">4-5-1</option>
+          <option value="3-4-3">3-4-3</option>
+          <option value="3-3-4">3-3-4</option>
+          <option value="3-5-2">3-5-2</option>
+        </select>
+      </div>
+      <div class="option-group">
+        <span class="option-label"><span class="mi mi-sm">timer</span> Tempo:</span>
+        <button class="btn" data-time="1">1 min</button>
+        <button class="btn active" data-time="2">2 min</button>
+        <button class="btn" data-time="3">3 min</button>
+        <button class="btn" data-time="5">5 min</button>
+      </div>
+      <button id="btn-start-quick" class="btn btn-primary"><span class="mi">play_arrow</span> Iniciar Partida</button>
+    </footer>
+    <div id="quick-lock-toast" class="quick-lock-toast"></div>
+  </section>
+
+  <!-- 3. CAMPEONATO — ESCOLHER CLUBE -->
+  <section id="tourney-select-screen" class="menu-screen hidden">
+    <header class="sub-header">
+      <div class="sub-header-left">
+        <img src="./assets/fiba-logo.svg" alt="FIBA" />
+        <div>
+          <h2>Campeonato Oficial FIBA — Escolha seu Clube</h2>
+          <p>4 Grupos de 5 times (20 clubes) • Top 2 avançam → Quartas → Semifinais → Grande Final</p>
+        </div>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button id="btn-resume-tourney" class="btn btn-gold hidden"><span class="mi mi-sm">play_arrow</span> Continuar Campeonato Salvo</button>
+        <button class="btn" data-nav="title"><span class="mi mi-sm">arrow_back</span> Menu Inicial</button>
+      </div>
+    </header>
+
+    <div class="single-select-body">
+      <div class="team-showcase" id="tourney-club-showcase"></div>
+    </div>
+
+    <footer class="lobby-footer">
+      <div class="option-group">
+        <span class="option-label"><span class="mi mi-sm">timer</span> Tempo por Tempo:</span>
+        <button class="btn" data-ttime="1">1 min</button>
+        <button class="btn active" data-ttime="2">2 min</button>
+        <button class="btn" data-ttime="3">3 min</button>
+      </div>
+      <button id="btn-create-tourney" class="btn btn-gold"><span class="mi">emoji_events</span> Iniciar Campeonato FIBA</button>
+    </footer>
+  </section>
+
+  <!-- 4. CAMPEONATO — TABELA DE GRUPOS & MATA-MATA -->
+  <section id="bracket-screen" class="menu-screen hidden">
+    <header class="sub-header">
+      <div class="sub-header-left">
+        <img src="./assets/fiba-logo.svg" alt="FIBA" />
+        <div>
+          <h2 id="bracket-title">Campeonato FIBA — Fase de Grupos</h2>
+          <p id="bracket-subtitle">Os 2 melhores de cada grupo avançam às Quartas de Final • Progresso salvo automaticamente</p>
+        </div>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button id="btn-new-tourney" class="btn"><span class="mi mi-sm">restart_alt</span> Novo Campeonato</button>
+        <button class="btn" data-nav="title"><span class="mi mi-sm">arrow_back</span> Menu Inicial</button>
+      </div>
+    </header>
+
+    <div class="tourney-hub">
+      <div class="groups-grid" id="tourney-groups-grid"></div>
+      <div class="tourney-right-col" id="tourney-right-col"></div>
+    </div>
+  </section>
+
+  <!-- 5. OPÇÕES -->
+  <section id="options-screen" class="menu-screen hidden">
+    <header class="sub-header">
+      <div class="sub-header-left">
+        <img src="./assets/fiba-logo.svg" alt="FIBA" />
+        <div>
+          <h2>Opções &amp; Preferências</h2>
+          <p>Todas as configurações são salvas automaticamente no navegador</p>
+        </div>
+      </div>
+      <button class="btn" data-nav="title"><span class="mi mi-sm">arrow_back</span> Menu Inicial</button>
+    </header>
+
+    <div class="options-grid">
+      <div class="opt-card">
+        <h3><span class="mi mi-sm" style="vertical-align:middle;">volume_up</span> Áudio</h3>
+        <div class="opt-row">
+          <div>Música dos Menus<span class="opt-sub">Playlist sequencial nos menus (5 faixas)</span></div>
+          <div class="opt-slider-wrap">
+            <button id="opt-music-toggle" class="btn active">ON</button>
+            <input id="opt-music-vol" type="range" min="0" max="100" value="40" />
+            <span class="opt-val" id="opt-music-val">40%</span>
+          </div>
+        </div>
+        <div class="opt-row">
+          <div>Som da Torcida<span class="opt-sub">Ambiente da quadra durante as partidas</span></div>
+          <div class="opt-slider-wrap">
+            <button id="opt-crowd-toggle" class="btn active">ON</button>
+            <input id="opt-crowd-vol" type="range" min="0" max="100" value="35" />
+            <span class="opt-val" id="opt-crowd-val">35%</span>
+          </div>
+        </div>
+        <div class="opt-row">
+          <div>Efeitos Sonoros (SFX)<span class="opt-sub">Chutes, apito, trave, gols, carrinhos e buzina</span></div>
+          <div class="opt-slider-wrap">
+            <button id="opt-sfx-toggle" class="btn active">ON</button>
+            <input id="opt-sfx-vol" type="range" min="0" max="100" value="85" />
+            <span class="opt-val" id="opt-sfx-val">85%</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="opt-card">
+        <h3><span class="mi mi-sm" style="vertical-align:middle;">tune</span> Vídeo, Câmera &amp; Jogabilidade</h3>
+        <div class="opt-row" style="flex-direction:column; align-items:flex-start; gap:8px;">
+          <div>Filtro Visual Padrão<span class="opt-sub">Durante a partida, pressione <b>F</b> para alternar o filtro ao vivo</span></div>
+          <div class="option-group">
+            <button class="btn active" data-opt-filter="ps2">PS2 Arcade</button>
+            <button class="btn" data-opt-filter="clean">Low-Poly HD</button>
+            <button class="btn" data-opt-filter="pixel">Bordas Pixeladas</button>
+            <button class="btn" data-opt-filter="psx">PSX (PS1)</button>
+          </div>
+        </div>
+        <div class="opt-row">
+          <div>Reflexo Planar na Quadra<span class="opt-sub">Reflexo espelhado real dos jogadores no piso envernizado do ginásio</span></div>
+          <button id="opt-reflection-toggle" class="btn active">ON</button>
+        </div>
+        <div class="opt-row">
+          <div>Dificuldade da IA<span class="opt-sub">Ritmo de marcação, passes e reflexo do goleiro adversário</span></div>
+          <div class="option-group">
+            <button class="btn" data-opt-diff="facil">Fácil</button>
+            <button class="btn active" data-opt-diff="normal">Normal</button>
+            <button class="btn" data-opt-diff="dificil">Difícil</button>
+          </div>
+        </div>
+        <div class="opt-row" style="margin-top:6px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.08);">
+          <div>Dados Salvos<span class="opt-sub">Zera títulos, estatísticas e campeonato em andamento</span></div>
+          <button id="opt-reset-save" class="btn btn-danger">Resetar Progresso</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. PARTIDA 3D AO VIVO -->
+  <section id="match-screen" class="hidden">
+    <div id="game-canvas"></div>
+    <div id="hud-player-tag" class="hud-player-tag hidden"></div>
+
+    <div class="stamina-box">
+      <div class="stamina-top">
+        <span id="hud-active-player">#4 ATLETA (FIX)</span>
+        <span>TURBO</span>
+      </div>
+      <div class="stamina-track"><div id="hud-stamina-fill"></div></div>
+    </div>
+
+    <div class="scoreboard">
+      <div class="scoreboard-bar">
+        <div class="sb-team" id="sb-home-box">
+          <div id="hud-home-shield"></div>
+          <div>
+            <div class="sb-name" id="hud-home-name">FLA</div>
+            <div class="sb-meta" id="hud-home-fouls">Faltas: 0/5</div>
+          </div>
+          <span class="sb-score" id="hud-home-score">0</span>
+        </div>
+        <div class="sb-vs"><span>×</span></div>
+        <div class="sb-team" id="sb-away-box">
+          <span class="sb-score" id="hud-away-score">0</span>
+          <div style="text-align:right;">
+            <div class="sb-name" id="hud-away-name">PAL</div>
+            <div class="sb-meta" id="hud-away-fouls">Faltas: 0/5</div>
+          </div>
+          <div id="hud-away-shield"></div>
+        </div>
+      </div>
+      <div class="sb-sub-row">
+        <div class="sb-clock">
+          <span id="hud-half">1ºT</span>
+          <span id="hud-clock">02:00</span>
+        </div>
+        <div class="hud-mode-tag oficial" id="hud-mode-tag">GINÁSIO FIBA • OFICIAL</div>
+      </div>
+    </div>
+
+    <div class="top-actions">
+      <button id="btn-cam-cycle" class="btn" title="Alternar câmera (C)"><span class="mi mi-sm">videocam</span> Câmera (C)</button>
+      <button id="btn-filter-cycle" class="btn active" title="Trocar filtro visual (F)"><span class="mi mi-sm">filter_vintage</span> PS2 (F)</button>
+      <button id="btn-restart-match" class="btn"><span class="mi mi-sm">restart_alt</span> Reiniciar</button>
+      <button id="btn-pause-match" class="btn" title="Pausar partida (ESC)"><span class="mi mi-sm">pause</span> Pausa</button>
+      <button id="btn-back-lobby" class="btn"><span class="mi mi-sm">exit_to_app</span> Sair</button>
+    </div>
+
+    <div id="hud-banner" class="hud-banner"></div>
+    <div id="hud-goal-splash" class="goal-splash">
+      <div class="goal-splash-tag" id="gs-tag">GOL!</div>
+      <div class="goal-splash-row">
+        <div class="goal-splash-team">
+          <div id="gs-home-shield"></div>
+          <span id="gs-home-abbr">FLA</span>
+        </div>
+        <span class="goal-splash-score" id="gs-home-score">0</span>
+        <span class="goal-splash-x">×</span>
+        <span class="goal-splash-score" id="gs-away-score">0</span>
+        <div class="goal-splash-team">
+          <span id="gs-away-abbr">PAL</span>
+          <div id="gs-away-shield"></div>
+        </div>
+      </div>
+    </div>
+    <canvas id="hud-radar" class="hidden" width="210" height="126"></canvas>
+    <div id="hud-countdown" class="hud-countdown"></div>
+    <div id="hud-shot-meter" class="shot-meter">
+      <div class="shot-meter-top">
+        <span id="hud-shot-label">FORÇA DO CHUTE (D)</span>
+        <span id="hud-shot-pct">0%</span>
+      </div>
+      <div class="shot-meter-track"><div id="hud-shot-fill"></div></div>
+    </div>
+
+    <div id="hud-setpiece-bar" class="controls-bar hidden" style="bottom:56px; border-color:var(--gold); background:rgba(15,23,42,0.94);">
+      <span style="color:var(--gold); font-weight:800;">BOLA PARADA:</span>
+      <span><kbd>Setas</kbd> Mirar</span>
+      <span><kbd>D</kbd> Chute (Força)</span>
+      <span><kbd>E+D</kbd> Curva</span>
+      <span><kbd>S</kbd> Toque Curto</span>
+      <span><kbd>E+S</kbd> Trocar Batedor</span>
+      <span><kbd>A</kbd> Lanç. Alto</span>
+      <span><kbd>E+A</kbd> Profund. Rasteira</span>
+    </div>
+
+    <div class="controls-bar">
+      <span><kbd>Setas</kbd> Mover/Mirar</span>
+      <span><kbd>W</kbd> Sprint</span>
+      <span><kbd>S</kbd> Passe / Trocar</span>
+      <span><kbd>A</kbd> Alto / Carrinho</span>
+      <span><kbd>D</kbd> Chute / Tomar</span>
+      <span><kbd>Q</kbd> Drible / Bote</span>
+      <span><kbd>E</kbd> Enfiada</span>
+      <span><kbd>E+S</kbd> Tabelinha</span>
+      <span><kbd>E+A</kbd> Voleio/Bici</span>
+      <span><kbd>E+D</kbd> Curva Ângulo</span>
+      <span><kbd>C</kbd> Câm</span>
+      <span><kbd>F</kbd> Filtro</span>
+      <span><kbd>ESC</kbd> Pausa</span>
+    </div>
+
+    <!-- CONTROLES TOUCH MOBILE -->
+    <div id="mobile-controls">
+      <div class="touch-joystick-zone" id="touch-joystick">
+        <div class="touch-joystick-knob" id="touch-joystick-knob"></div>
+      </div>
+      <div class="touch-actions-cluster">
+        <button class="touch-btn t-special" data-vkey="KeyE"><b>E</b><span>ESP</span></button>
+        <button class="touch-btn t-sprint" data-vkey="KeyW"><b>W</b><span>CORR</span></button>
+        <button class="touch-btn" data-vkey="KeyQ"><b>Q</b><span>DRIB</span></button>
+        <button class="touch-btn t-steal" data-vkey="KeyA"><b>A</b><span>ALTO</span></button>
+        <button class="touch-btn t-pass" data-vkey="KeyS"><b>S</b><span>PASS</span></button>
+        <button class="touch-btn t-shoot" data-vkey="KeyD"><b>D</b><span>CHUT</span></button>
+      </div>
+    </div>
+
+    <div id="pause-modal" class="hidden">
+      <div class="modal-card" style="min-width:340px;">
+        <h2>PAUSA</h2>
+        <p style="font-size:13px; color:var(--muted);">Pressione ESC para continuar</p>
+        <div class="main-menu-list" style="max-width:none; margin-top:4px;">
+          <button id="btn-pause-resume" class="menu-item-btn featured"><span class="menu-item-left"><span class="mi">play_arrow</span> Continuar Partida</span></button>
+          <button id="btn-pause-restart" class="menu-item-btn"><span class="menu-item-left"><span class="mi">restart_alt</span> Reiniciar Partida</span></button>
+          <button id="btn-pause-exit" class="menu-item-btn"><span class="menu-item-left"><span class="mi">exit_to_app</span> Sair da Partida</span></button>
+        </div>
+      </div>
+    </div>
+
+    <div id="match-end-modal" class="hidden">
+      <div class="modal-card" style="min-width:410px;">
+        <h2 id="match-end-title">FIM DE JOGO!</h2>
+        <p id="match-end-score">FLA 3 × 1 PAL</p>
+        <div id="match-end-stats" class="match-stats-table"></div>
+        <div style="display:flex; gap:10px; justify-content:center; margin-top:6px; flex-wrap:wrap;">
+          <button id="btn-tourney-continue" class="btn btn-gold hidden"><span class="mi mi-sm">emoji_events</span> Voltar ao Campeonato</button>
+          <button id="btn-rematch" class="btn btn-primary"><span class="mi mi-sm">replay</span> Jogar Novamente</button>
+          <button id="btn-modal-menu" class="btn"><span class="mi mi-sm">home</span> Menu Inicial</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Three.js UMD + Módulos compartilhados do Studio + Motor do Jogo FIBA -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+  <script src="studio/data/clubs.js"></script>
+  <script src="studio/engine/playerModel.js"></script>
+  <script src="studio/engine/animations.js"></script>
+  <script src="game/shields.js"></script>
+  <script src="game/storage.js"></script>
+  <script src="game/sound.js"></script>
+  <script src="game/tactics.js"></script>
+  <script src="game/tournament.js"></script>
+  <script src="game/courts.js"></script>
+  <script src="game/matchEngine.js"></script>
+  <script src="game/app.js"></script>
+</body>
+</html>

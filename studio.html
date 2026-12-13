@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FIBA Studio — Editor de Clubes &amp; Modelos 3D</title>
+  <link rel="stylesheet" href="studio/styles.css" />
+</head>
+<body>
+  <div class="studio-shell">
+    <!-- Barra Superior -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">FIBA</span>
+        <div>
+          <div class="brand-title">STUDIO DE EDIÇÃO 3D</div>
+          <div class="brand-sub">Futebol Independente Brasileiro Amador • Futsal 5×5</div>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="club-picker">
+          <span class="club-swatch" id="clubSwatch"></span>
+          <select id="clubSelect" aria-label="Selecionar Clube"></select>
+        </div>
+
+        <div class="segmented" id="kitSegmented" title="Visualizar Uniforme">
+          <button data-kit="auto" class="active">Auto</button>
+          <button data-kit="home">Principal</button>
+          <button data-kit="away">Reserva</button>
+          <button data-kit="gk">Goleiro</button>
+        </div>
+
+        <div class="segmented" id="arenaSegmented" title="Ambiente 3D">
+          <button data-arena="fiba" class="active">Ginásio FIBA</button>
+          <button data-arena="suburbio">Bairro</button>
+          <button data-arena="cyberpunk">Clandestino</button>
+        </div>
+
+        <button class="btn btn-primary" id="btnDownloadBackup" title="Baixar backup completo de todos os clubes e jogadores">Baixar Backup</button>
+        <button class="btn" id="btnRestoreBackup" title="Restaurar backup completo (.json)">Restaurar Backup</button>
+        <input type="file" id="inpRestoreBackup" accept=".json,application/json" style="display:none" />
+        <button class="btn" id="btnExportJson">Exportar Clube</button>
+        <button class="btn btn-danger" id="btnResetClub">Restaurar Clube</button>
+        <a href="./index.html" class="btn" style="text-decoration:none;">Voltar ao Jogo</a>
+      </div>
+    </header>
+
+    <!-- Área Principal em 3 Colunas -->
+    <main class="workspace">
+      <!-- Painel Esquerdo: Edição de Clube e Jogadores -->
+      <aside class="panel">
+        <div class="panel-tabs">
+          <button data-tab="player" class="active">Jogadores (11)</button>
+          <button data-tab="club">Clube &amp; Uniformes</button>
+        </div>
+        <div class="panel-scroll" id="leftPanelContent"></div>
+      </aside>
+
+      <!-- Viewport 3D Central -->
+      <section class="viewport-wrap">
+        <canvas id="viewport3d"></canvas>
+
+        <div class="hud-overlay-top">
+          <div class="player-card-hud">
+            <div class="hud-ovr" id="hudOvr">82</div>
+            <div>
+              <div class="hud-name" id="hudName">#4 Atleta</div>
+              <div class="hud-meta" id="hudMeta">Galo • Fixo • 1.78m • 75kg</div>
+            </div>
+          </div>
+
+          <div class="cam-presets">
+            <button data-cam="front">Frente</button>
+            <button data-cam="iso">3/4</button>
+            <button data-cam="side">Lateral</button>
+            <button data-cam="back">Costas</button>
+            <button data-cam="face">Rosto</button>
+            <button id="btnAutoRotate">360°</button>
+            <button id="btnWireframe">Malha</button>
+          </div>
+        </div>
+
+        <div class="hud-overlay-bottom">
+          <button class="btn" id="btnPlayPause">⏸ Pausar</button>
+          <select id="speedSelect" title="Velocidade da animação">
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1.0×</option>
+            <option value="1.5">1.5×</option>
+          </select>
+          <input type="range" id="animScrubber" min="0" max="100" value="0" title="Frame da animação" />
+          <span class="hint-tag">Arraste para girar • Scroll para zoom</span>
+        </div>
+      </section>
+
+      <!-- Painel Direito: Avaliador de Expressões & 26 Animações -->
+      <aside class="panel panel-right">
+        <div class="panel-scroll">
+          <div class="section-card">
+            <div class="section-title"><span>Expressão Facial</span></div>
+            <select id="expressionSelect" aria-label="Expressão facial"></select>
+          </div>
+
+          <div class="section-card">
+            <div class="section-title"><span>Animações do PRD (26)</span><span>Linha + GK</span></div>
+            <div class="anim-list" id="animList"></div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <div class="toast" id="toast">Salvo!</div>
+
+  <!-- Three.js UMD (funciona via file:// ou servidor HTTP sem erro de CORS) -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+  <script src="studio/data/clubs.js"></script>
+  <script src="studio/engine/playerModel.js"></script>
+  <script src="studio/engine/animations.js"></script>
+  <script src="studio/app.js"></script>
+</body>
+</html>
