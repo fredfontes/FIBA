@@ -203,10 +203,17 @@
     // Retângulo limite da quadra
     ctx.strokeRect(pad, pad, cw, ch);
 
-    // Linha central
+    // Linha central (na quadra oficial de futsal, o traço não corta por dentro do círculo central — para na borda do círculo!)
     ctx.beginPath();
-    ctx.moveTo(toX(0), pad);
-    ctx.lineTo(toX(0), h - pad);
+    if (!isCyber && !isSuburbio) {
+      ctx.moveTo(toX(0), pad);
+      ctx.lineTo(toX(0), toY(0) - centerR);
+      ctx.moveTo(toX(0), toY(0) + centerR);
+      ctx.lineTo(toX(0), h - pad);
+    } else {
+      ctx.moveTo(toX(0), pad);
+      ctx.lineTo(toX(0), h - pad);
+    }
     ctx.stroke();
 
     // Círculo central (R = 3.0m)

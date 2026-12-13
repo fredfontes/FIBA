@@ -86,19 +86,19 @@
 
     playSupportersNormal() {
       if (!this.settings.crowdOn) return;
-      this.playAudioFile('./game/sounds/effects/supporters_normal.mp3', Math.min(1, this.settings.crowdVol * 1.45), 900);
+      this.playAudioFile('./game/sounds/effects/supporters_normal.mp3', Math.min(1, this.settings.crowdVol * 1.0), 900);
     }
 
     playSupportersWow() {
       if (!this.settings.crowdOn) return;
-      this.playAudioFile('./game/sounds/effects/supporters_wow.mp3', Math.min(1, this.settings.crowdVol * 1.65), 1200);
+      this.playAudioFile('./game/sounds/effects/supporters_wow.mp3', Math.min(1, this.settings.crowdVol * 1.15), 1200);
     }
 
     playEndgame() {
       this.stopCrowd();
       this.playAudioFile('./game/sounds/effects/endgame.mp3', 0.78, 500);
       if (this.settings.crowdOn) {
-        this.playAudioFile('./game/sounds/effects/crowd_end.mp3', Math.min(1, this.settings.crowdVol * 1.5), 500);
+        this.playAudioFile('./game/sounds/effects/crowd_end.mp3', Math.min(1, this.settings.crowdVol * 1.05), 500);
       }
     }
 
@@ -117,12 +117,12 @@
     applySettings(s) {
       this.settings = Object.assign({}, this.settings, s);
       if (this.crowdAudio) {
-        this.crowdAudio.volume = this.settings.crowdOn ? Math.max(0, Math.min(1, this.settings.crowdVol)) : 0;
+        this.crowdAudio.volume = this.settings.crowdOn ? Math.max(0, Math.min(1, this.settings.crowdVol * 0.70)) : 0;
         if (!this.settings.crowdOn && !this.crowdAudio.paused) this.crowdAudio.pause();
         else if (this.settings.crowdOn && this.crowdAudio.paused && this.crowdMode && !this._pausedCrowd) this.crowdAudio.play().catch(() => {});
       }
       if (this.crowdStartAudio) {
-        this.crowdStartAudio.volume = this.settings.crowdOn ? Math.max(0, Math.min(1, this.settings.crowdVol)) : 0;
+        this.crowdStartAudio.volume = this.settings.crowdOn ? Math.max(0, Math.min(1, this.settings.crowdVol * 0.70)) : 0;
         if (!this.settings.crowdOn && !this.crowdStartAudio.paused) this.crowdStartAudio.pause();
       }
       if (this.musicAudio) {
@@ -319,7 +319,7 @@
       try {
         this.crowdStartAudio = new Audio('./game/sounds/effects/crowd_start.mp3');
         this.crowdStartAudio.loop = true;
-        this.crowdStartAudio.volume = Math.max(0, Math.min(1, this.settings.crowdVol));
+        this.crowdStartAudio.volume = Math.max(0, Math.min(1, this.settings.crowdVol * 0.70));
         this.crowdStartAudio.play().catch(() => {});
       } catch (e) {}
     }
@@ -357,7 +357,7 @@
       this.crowdFadeTimer = setInterval(() => {
         step++;
         const t = Math.min(1, step / steps);
-        const curTarget = this.settings.crowdOn ? Math.max(0, Math.min(1, this.settings.crowdVol)) : 0;
+        const curTarget = this.settings.crowdOn ? Math.max(0, Math.min(1, this.settings.crowdVol * 0.70)) : 0;
         if (this.crowdAudio === incoming) {
           incoming.volume = curTarget * t;
         }

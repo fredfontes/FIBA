@@ -23,6 +23,7 @@
       this.opts = Object.assign({
         homeClub: null,
         awayClub: null,
+        humanSide: 'home',       // 'home' (esquerda, ataca +X) | 'away' (direita, ataca -X)
         arena: 'oficial',        // 'oficial' | 'suburbio' | 'clandestino'
         format: '5v5',           // '11v11' | '5v5' | '3v3' | '1v1'
         homeFormation: null,
@@ -36,9 +37,11 @@
         onHUDUpdate: null,
         onBanner: null,
         onCountdown: null,
+        onHalfTime: null,
         onMatchEnd: null
       }, options || {});
 
+      this.humanSide = this.opts.humanSide === 'away' ? 'away' : 'home';
       this.isField = this.opts.arena === 'campo' || this.opts.format === '11v11';
       this.B = this.isField ? FIBA.FIELD_BOUNDS : FIBA.COURT_BOUNDS;
       // Bairro (suburbio) e Cyberpunk (clandestino) são ambos modos CLANDESTINOS SEM REGRAS!
@@ -51,6 +54,15 @@
         home: (this.opts.homeClub && this.opts.homeClub.playStyle) || 'equilibrado',
         away: (this.opts.awayClub && this.opts.awayClub.playStyle) || 'equilibrado'
       };
+      // Estado de substituições (Regra do Brasileirão no Campo: 5 trocas em até 3 janelas; intervalo não conta janela!)
+      this.subState = {
+        home: { used: 0, windows: 0, windowOpenInPause: false, bench: [], subbedOutIds: new Set() },
+        away: { used: 0, windows: 0, windowOpenInPause: false, bench: [], subbedOutIds: new Set() }
+      };
+      this.aiCoachTimer = 18.0;
+      this.aiTacticSwitched = false;
+      this.inHalfTimeBreak = false;
+      this.pendingSubAnnouncements = [];
       this.pendingOffside = null;
       this.destroyed = false;
       this.paused = false;
@@ -65,7 +77,9 @@
         onTarget: { home: 0, away: 0 },
         passes: { home: 0, away: 0 },
         tackles: { home: 0, away: 0 },
-        saves: { home: 0, away: 0 }
+        saves: { home: 0, away: 0 },
+        possessionTime: { home: 0, away: 0 },
+        cards: { home: { yellow: 0, red: 0 }, away: { yellow: 0, red: 0 } }
       };
       this.half = 1;
       this.timeRemaining = this.opts.halfMinutes * 60;
@@ -94,6 +108,8 @@
       this.lobCharging = false;
       this.lobCharge = 0;
       this.lobSpecialMode = false;
+      this.throughCharging = false;
+      this.throughCharge = 0;
       this.eComboUsed = false;
       this.oneTwoTarget = null;
       this.oneTwoTimer = 0;
@@ -502,6 +518,11 @@
 
       const addTeam = (club, side, kitField) => {
         const formDef = FIBA.FORMATIONS && FIBA.FORMATIONS[this.formations[side]];
+        const starterSet = new Set(pickIndices);
+        this.subState[side].bench = club.players.filter((_, idx) => !starterSet.has(idx));
+        this.subState[side].kitField = kitField;
+        this.subState[side].club = club;
+
         pickIndices.forEach((pIdx, slotIdx) => {
           const pData = club.players[pIdx] || club.players[0];
           const isGK = pData.position === 'GOL' && this.opts.format !== '1v1';
@@ -518,6 +539,10 @@
           if (model.ball) model.ball.visible = false;
           this.scene.add(model.root);
 
+          // Resistência individual determina com quanta stamina o jogador já começa a partida!
+          const resStat = pData.resistencia !== undefined ? pData.resistencia : 80;
+          const startStam = clamp(Math.round(52 + (resStat / 100) * 52), 68, 100);
+
           this.players.push({
             id: `${side}_${pData.id}`,
             side: side, // 'home' (ataca +X) | 'away' (ataca -X)
@@ -529,8 +554,8 @@
             pos: new THREE.Vector3(),
             vel: new THREE.Vector3(),
             facing: side === 'home' ? Math.PI / 2 : -Math.PI / 2,
-            stamina: 100,
-            maxStamina: 100,
+            stamina: startStam,
+            maxStamina: startStam,
             animId: isGK ? 'gk_idle' : 'idle',
             animTime: Math.random(),
             actionLock: 0,
@@ -553,7 +578,7 @@
       addTeam(home, 'home', 'homeKit');
       addTeam(away, 'away', useAwayReserve ? 'awayKit' : 'homeKit');
 
-      this.activePlayer = this.players.find((p) => p.side === 'home' && !p.isGK) || this.players[0];
+      this.activePlayer = this.players.find((p) => p.side === this.humanSide && !p.isGK) || this.players[0];
     }
 
     getFormationPos(side, role, slotIdx) {
@@ -591,6 +616,8 @@
       this.lobCharging = false;
       this.lobCharge = 0;
       this.lobSpecialMode = false;
+      this.throughCharging = false;
+      this.throughCharge = 0;
       this.eComboUsed = false;
       this.autoReturnPass = null;
       this.aerialAssist = null;
@@ -640,15 +667,15 @@
       }
       this.kickoffSide = kickoffSide;
       this.kickoffWaiting = true;
-      this.kickoffHoldTimer = kickoffSide === 'away' ? 1.25 : 0;
+      this.kickoffHoldTimer = kickoffSide !== this.humanSide ? 1.25 : 0;
       this.gkBackpassQueue = null;
 
-      if (kickoffSide === 'home' && kicker1) {
+      if (kickoffSide === this.humanSide && kicker1) {
         this.activePlayer = kicker1;
       } else {
-        const homeLine = this.players.find((p) => p.side === 'home' && p.data.position === 'PIV')
-          || this.players.find((p) => p.side === 'home' && !p.isGK);
-        if (homeLine) this.activePlayer = homeLine;
+        const humanLine = this.players.find((p) => p.side === this.humanSide && p.data.position === 'PIV')
+          || this.players.find((p) => p.side === this.humanSide && !p.isGK);
+        if (humanLine) this.activePlayer = humanLine;
       }
     }
 
@@ -689,22 +716,28 @@
               }
               this.lastWTapTs = now;
             }
-            if (this.kickoffWaiting && this.kickoffSide === 'home' && !this.opts.demoMode) {
+            if (this.kickoffWaiting && this.kickoffSide === this.humanSide && !this.opts.demoMode) {
               if (['KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE'].includes(e.code)) {
                 this.eComboUsed = true;
                 this.handleKickoffCommand(e.code);
                 return;
               }
             }
+            if (e.code === 'KeyE' && this.activePlayer && this.ballOwner === this.activePlayer) {
+              this.throughCharging = true;
+              this.throughCharge = 0.18;
+            }
             if (e.code === 'KeyW' && this.keys.KeyE) {
               this.eComboUsed = true;
+              this.throughCharging = false;
+              this.throughCharge = 0;
               this.handleActionEW();
             }
-            if (e.code === 'KeyS') { if (this.keys.KeyE) this.eComboUsed = true; this.handleActionS(); }
-            if (e.code === 'KeyA') { if (this.keys.KeyE) this.eComboUsed = true; this.handleActionA(); }
+            if (e.code === 'KeyS') { if (this.keys.KeyE) { this.eComboUsed = true; this.throughCharging = false; this.throughCharge = 0; } this.handleActionS(); }
+            if (e.code === 'KeyA') { if (this.keys.KeyE) { this.eComboUsed = true; this.throughCharging = false; this.throughCharge = 0; } this.handleActionA(); }
             if (e.code === 'KeyQ') this.handleActionQ();
-            if (e.code === 'KeyD') { if (this.keys.KeyE) this.eComboUsed = true; this.handleActionDDown(); }
-          } else if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === 'home') {
+            if (e.code === 'KeyD') { if (this.keys.KeyE) { this.eComboUsed = true; this.throughCharging = false; this.throughCharge = 0; } this.handleActionDDown(); }
+          } else if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === this.humanSide) {
             if (this.setPiece.kind === 'corner') {
               if (e.code === 'Digit1') { this.executeCornerTactic(1); return; }
               if (e.code === 'Digit2') { this.executeCornerTactic(2); return; }
@@ -712,9 +745,13 @@
               if (e.code === 'Digit4') { this.executeCornerTactic(4); return; }
               if (e.code === 'Digit5') { this.executeCornerTactic(5); return; }
             }
-            if (e.code === 'KeyS') { if (this.keys.KeyE) this.eComboUsed = true; this.handleSetPieceS(); }
-            if (e.code === 'KeyA') { if (this.keys.KeyE) this.eComboUsed = true; this.handleSetPieceA(); }
-            if (e.code === 'KeyD') { if (this.keys.KeyE) this.eComboUsed = true; this.handleSetPieceDDown(); }
+            if (e.code === 'KeyE' && this.setPiece.kind !== 'penalty') {
+              this.throughCharging = true;
+              this.throughCharge = 0.18;
+            }
+            if (e.code === 'KeyS') { if (this.keys.KeyE) { this.eComboUsed = true; this.throughCharging = false; this.throughCharge = 0; } this.handleSetPieceS(); }
+            if (e.code === 'KeyA') { if (this.keys.KeyE) { this.eComboUsed = true; this.throughCharging = false; this.throughCharge = 0; } this.handleSetPieceA(); }
+            if (e.code === 'KeyD') { if (this.keys.KeyE) { this.eComboUsed = true; this.throughCharging = false; this.throughCharge = 0; } this.handleSetPieceDDown(); }
           }
         }
       };
@@ -722,17 +759,34 @@
       this.onKeyUp = (e) => {
         if (this.destroyed) return;
         this.keys[e.code] = false;
-        if (e.code === 'KeyE' && !this.eComboUsed && this.phase === 'playing' && !this.paused) {
-          this.handleActionETap();
+        if (e.code === 'KeyE') {
+          const ePower = clamp(this.throughCharge || 0.25, 0.22, 1.0);
+          this.throughCharging = false;
+          this.throughCharge = 0;
+          if (!this.eComboUsed && !this.paused) {
+            if (this.phase === 'playing') {
+              this.handleActionETap(ePower);
+            } else if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === this.humanSide && this.setPiece.kind !== 'penalty') {
+              this.handleSetPieceETap(ePower);
+            }
+          }
         }
         if (e.code === 'KeyS' && this.passCharging) {
-          this.releasePass();
+          if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === this.humanSide) {
+            this.releaseSetPiecePass();
+          } else {
+            this.releasePass();
+          }
         }
         if (e.code === 'KeyA' && this.lobCharging) {
-          this.releaseLob();
+          if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === this.humanSide) {
+            this.releaseSetPieceLob();
+          } else {
+            this.releaseLob();
+          }
         }
         if (e.code === 'KeyD' && this.shotCharging) {
-          if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === 'home') {
+          if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === this.humanSide) {
             this.releaseSetPieceShot();
           } else {
             this.releaseShot();
@@ -756,36 +810,61 @@
             }
             this.lastWTapTs = now;
           }
-          if (this.kickoffWaiting && this.kickoffSide === 'home' && !this.opts.demoMode) {
+          if (this.kickoffWaiting && this.kickoffSide === this.humanSide && !this.opts.demoMode) {
             if (['KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE'].includes(code)) {
               this.eComboUsed = true;
               this.handleKickoffCommand(code);
               return;
             }
           }
-          if (code === 'KeyW' && this.keys.KeyE) { this.eComboUsed = true; this.handleActionEW(); }
-          if (code === 'KeyS') { if (this.keys.KeyE) this.eComboUsed = true; this.handleActionS(); }
-          if (code === 'KeyA') { if (this.keys.KeyE) this.eComboUsed = true; this.handleActionA(); }
+          if (code === 'KeyE' && this.activePlayer && this.ballOwner === this.activePlayer) {
+            this.throughCharging = true;
+            this.throughCharge = 0.18;
+          }
+          if (code === 'KeyW' && this.keys.KeyE) { this.eComboUsed = true; this.throughCharging = false; this.throughCharge = 0; this.handleActionEW(); }
+          if (code === 'KeyS') { if (this.keys.KeyE) { this.eComboUsed = true; this.throughCharging = false; this.throughCharge = 0; } this.handleActionS(); }
+          if (code === 'KeyA') { if (this.keys.KeyE) { this.eComboUsed = true; this.throughCharging = false; this.throughCharge = 0; } this.handleActionA(); }
           if (code === 'KeyQ') this.handleActionQ();
-          if (code === 'KeyD') { if (this.keys.KeyE) this.eComboUsed = true; this.handleActionDDown(); }
-        } else if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === 'home') {
-          if (code === 'KeyS') { if (this.keys.KeyE) this.eComboUsed = true; this.handleSetPieceS(); }
-          if (code === 'KeyA') { if (this.keys.KeyE) this.eComboUsed = true; this.handleSetPieceA(); }
-          if (code === 'KeyD') { if (this.keys.KeyE) this.eComboUsed = true; this.handleSetPieceDDown(); }
+          if (code === 'KeyD') { if (this.keys.KeyE) { this.eComboUsed = true; this.throughCharging = false; this.throughCharge = 0; } this.handleActionDDown(); }
+        } else if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === this.humanSide) {
+          if (code === 'KeyE' && this.setPiece.kind !== 'penalty') {
+            this.throughCharging = true;
+            this.throughCharge = 0.18;
+          }
+          if (code === 'KeyS') { if (this.keys.KeyE) { this.eComboUsed = true; this.throughCharging = false; this.throughCharge = 0; } this.handleSetPieceS(); }
+          if (code === 'KeyA') { if (this.keys.KeyE) { this.eComboUsed = true; this.throughCharging = false; this.throughCharge = 0; } this.handleSetPieceA(); }
+          if (code === 'KeyD') { if (this.keys.KeyE) { this.eComboUsed = true; this.throughCharging = false; this.throughCharge = 0; } this.handleSetPieceDDown(); }
         }
       } else if (!pressed) {
         this.keys[code] = false;
-        if (code === 'KeyE' && !this.eComboUsed && this.phase === 'playing' && !this.paused) {
-          this.handleActionETap();
+        if (code === 'KeyE') {
+          const ePower = clamp(this.throughCharge || 0.25, 0.22, 1.0);
+          this.throughCharging = false;
+          this.throughCharge = 0;
+          if (!this.eComboUsed && !this.paused) {
+            if (this.phase === 'playing') {
+              this.handleActionETap(ePower);
+            } else if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === this.humanSide && this.setPiece.kind !== 'penalty') {
+              this.handleSetPieceETap(ePower);
+            }
+          }
         }
         if (code === 'KeyS' && this.passCharging) {
-          this.releasePass();
+          if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === this.humanSide) {
+            this.releaseSetPiecePass();
+          } else {
+            this.releasePass();
+          }
         }
         if (code === 'KeyA' && this.lobCharging) {
-          this.releaseLob();
+          if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === this.humanSide) {
+            this.releaseSetPieceLob();
+          } else {
+            this.releaseLob();
+          }
         }
         if (code === 'KeyD' && this.shotCharging) {
-          if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === 'home') {
+          if (this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === this.humanSide) {
             this.releaseSetPieceShot();
           } else {
             this.releaseShot();
@@ -801,7 +880,190 @@
 
     togglePause(force) {
       this.paused = typeof force === 'boolean' ? force : !this.paused;
+      if (!this.paused) {
+        // Fecha qualquer janela de substituição aberta durante esta pausa
+        this.subState.home.windowOpenInPause = false;
+        this.subState.away.windowOpenInPause = false;
+        this.inHalfTimeBreak = false;
+        // Exibe na tela da partida as substituições feitas durante a pausa!
+        if (this.pendingSubAnnouncements.length) {
+          const msg = this.pendingSubAnnouncements.join('  •  ');
+          this.pendingSubAnnouncements = [];
+          this.banner(msg, 'info');
+        }
+      }
       return this.paused;
+    }
+
+    // ===== SUBSTITUIÇÕES (REGRA DO BRASILEIRÃO) & MUDANÇA DE TÁTICA =====
+
+    getTeamRosterState(side) {
+      const st = this.subState[side];
+      return {
+        side: side,
+        isField: this.isField,
+        formation: this.formations[side],
+        playStyle: this.playStyles[side],
+        used: st.used,
+        maxSubs: this.isField ? 5 : 99,
+        windows: st.windows,
+        maxWindows: this.isField ? 3 : 99,
+        inHalfTimeBreak: this.inHalfTimeBreak,
+        starters: this.players.filter((p) => p.side === side),
+        bench: st.bench.slice()
+      };
+    }
+
+    canSubstitute(side) {
+      if (!this.isField) return { ok: true }; // Futsal: substituições livres/volantes
+      const st = this.subState[side];
+      if (st.used >= 5) return { ok: false, reason: 'Limite de 5 substituições atingido (Regra do Brasileirão).' };
+      // Intervalo NÃO consome janela de parada! E múltiplas trocas na mesma pausa contam como 1 janela!
+      const needsNewWindow = !this.inHalfTimeBreak && !st.windowOpenInPause;
+      if (needsNewWindow && st.windows >= 3) {
+        return { ok: false, reason: 'Limite de 3 janelas de substituição atingido (Regra do Brasileirão).' };
+      }
+      return { ok: true };
+    }
+
+    substitutePlayer(side, outPlayerId, benchPlayerId) {
+      const chk = this.canSubstitute(side);
+      if (!chk.ok) return chk;
+      const st = this.subState[side];
+      const outIdx = this.players.findIndex((p) => p.side === side && p.id === outPlayerId);
+      const benchIdx = st.bench.findIndex((b) => b.id === benchPlayerId);
+      if (outIdx < 0 || benchIdx < 0) return { ok: false, reason: 'Jogador não encontrado.' };
+
+      const outP = this.players[outIdx];
+      const inData = st.bench[benchIdx];
+      if (outP.isGK !== (inData.position === 'GOL')) {
+        return { ok: false, reason: 'Goleiro só pode ser substituído por outro goleiro.' };
+      }
+
+      // Contabiliza substituição e janela (intervalo ou mesma pausa não soma nova janela!)
+      st.used++;
+      if (this.isField && !this.inHalfTimeBreak && !st.windowOpenInPause) {
+        st.windows++;
+        st.windowOpenInPause = true;
+      }
+
+      // Remove reserva do banco; no Futsal quem sai volta ao banco, no Campo quem sai não pode voltar!
+      st.bench.splice(benchIdx, 1);
+      if (!this.isField) {
+        st.bench.push(outP.data);
+      } else {
+        st.subbedOutIds.add(outP.data.id);
+      }
+
+      // Reconstrói o modelo 3D com a aparência/cabelo/número do jogador que entra!
+      const club = st.club;
+      const kit = outP.isGK ? club.gkKit : club[st.kitField];
+      const newModel = FIBA.buildPlayerModel({
+        player: inData,
+        kit: kit,
+        clubAbbr: club.abbr,
+        isGK: outP.isGK,
+        expression: 'focado',
+        wireframe: false
+      });
+      if (newModel.ball) newModel.ball.visible = false;
+      newModel.root.position.copy(outP.pos);
+      newModel.root.rotation.y = outP.facing;
+
+      if (outP.model && outP.model.root) {
+        this.scene.remove(outP.model.root);
+        if (outP.model.dispose) outP.model.dispose();
+      }
+      this.scene.add(newModel.root);
+
+      const resStat = inData.resistencia !== undefined ? inData.resistencia : 80;
+      const freshStam = clamp(Math.round(56 + (resStat / 100) * 48), 72, 100);
+      const outName = outP.data.name;
+
+      outP.id = `${side}_${inData.id}`;
+      outP.data = inData;
+      outP.model = newModel;
+      outP.stamina = freshStam;
+      outP.maxStamina = freshStam;
+      outP.stunTimer = 0;
+      outP.actionLock = 0;
+      outP.dribbleMove = null;
+
+      const subText = `SUBSTITUIÇÃO (${club.abbr}): SAI #${outP.data.number === inData.number ? '' : ''}${outName.toUpperCase()} ⇄ ENTRA #${inData.number} ${inData.name.toUpperCase()}`;
+      if (this.paused) {
+        this.pendingSubAnnouncements.push(subText);
+      } else {
+        this.banner(subText, 'info');
+      }
+      return { ok: true, outName: outName, inName: inData.name };
+    }
+
+    setTeamFormation(side, newFormation) {
+      if (!FIBA.FORMATIONS || !FIBA.FORMATIONS[newFormation]) return;
+      this.formations[side] = newFormation;
+      const formDef = FIBA.FORMATIONS[newFormation];
+      this.players.forEach((p) => {
+        if (p.side === side && formDef.slots[p.slotIdx]) {
+          p.roleType = formDef.slots[p.slotIdx].roleType;
+        }
+      });
+      const club = side === 'home' ? this.opts.homeClub : this.opts.awayClub;
+      this.banner(`TÁTICA (${club.abbr}): ${newFormation}`, 'info');
+    }
+
+    // IA técnica: faz substituições automáticas de jogadores cansados e muda tática se estiver perdendo!
+    updateAICoach(dt, forceHalfTime) {
+      if (this.opts.demoMode) return;
+      const cpuSide = this.humanSide === 'home' ? 'away' : 'home';
+      const humSide = this.humanSide;
+
+      if (!forceHalfTime) {
+        this.aiCoachTimer -= dt;
+        if (this.aiCoachTimer > 0) return;
+        this.aiCoachTimer = 20.0 + Math.random() * 8.0;
+      }
+
+      // 1) Ajuste tático automático no 2º tempo conforme placar!
+      if (this.isField && this.half === 2 && !this.aiTacticSwitched) {
+        if (this.score[cpuSide] < this.score[humSide]) {
+          this.aiTacticSwitched = true;
+          this.playStyles[cpuSide] = 'ofensivo';
+          const aggForm = Math.random() < 0.5 ? '4-2-4' : '3-3-4';
+          this.setTeamFormation(cpuSide, aggForm);
+        } else if (this.score[cpuSide] > this.score[humSide] && this.timeRemaining < (this.opts.halfMinutes * 60) * 0.45) {
+          this.aiTacticSwitched = true;
+          this.playStyles[cpuSide] = 'defensivo';
+          this.setTeamFormation(cpuSide, '4-5-1');
+        }
+      }
+
+      // 2) Substituição automática de jogador cansado (ou reforço ofensivo se perdendo)
+      const chk = this.canSubstitute(cpuSide);
+      if (!chk.ok) return;
+      const st = this.subState[cpuSide];
+      const fieldBench = st.bench.filter((b) => b.position !== 'GOL');
+      if (!fieldBench.length) return;
+
+      const cpuOutfield = this.players.filter((p) => p.side === cpuSide && !p.isGK && this.ballOwner !== p);
+      if (!cpuOutfield.length) return;
+      cpuOutfield.sort((a, b) => (a.maxStamina + a.stamina) - (b.maxStamina + b.stamina));
+      const mostTired = cpuOutfield[0];
+      const needTiredSub = mostTired.maxStamina < 76 || mostTired.stamina < 58 || (forceHalfTime && mostTired.maxStamina < 86);
+      const needOffensiveSub = this.half === 2 && this.score[cpuSide] < this.score[humSide] && st.used < 3;
+
+      if (needTiredSub || needOffensiveSub) {
+        // Escolhe reserva da mesma posição ou atacante se estiver perdendo
+        let chosen = fieldBench.find((b) => b.position === mostTired.data.position);
+        if (needOffensiveSub && !needTiredSub) {
+          chosen = fieldBench.find((b) => ['ATA', 'PON-E', 'PON-D', 'MEI-A'].includes(b.position)) || fieldBench[0];
+        }
+        chosen = chosen || fieldBench[0];
+        if (chosen) {
+          this.substitutePlayer(cpuSide, mostTired.id, chosen.id);
+          // Fecha a janela da IA após a troca automática
+          if (!forceHalfTime) st.windowOpenInPause = false;
+        }
+      }
     }
 
     // ESC durante animações de bola parada (lateral/falta/escanteio) ou retorno de gol pula direto para a cobrança!
@@ -813,6 +1075,15 @@
         sp.helperPlayer = null;
         sp.setupTimer = 0;
         this.ballVel.set(0, 0, 0);
+        if (sp.kind === 'goalkick') {
+          this.players.forEach((p) => {
+            p.pos.copy(p.setPieceTarget);
+            p.vel.set(0, 0, 0);
+            p.model.root.position.copy(p.pos);
+          });
+          this.completeGoalKickSetup(sp);
+          return true;
+        }
         this.players.forEach((p) => {
           p.pos.copy(p.setPieceTarget);
           p.vel.set(0, 0, 0);
@@ -830,7 +1101,7 @@
           this.ballPos.set(sp.spot.x, 0.13, sp.spot.z);
         }
         this.phase = 'setpiece_ready';
-        if (sp.team === 'home' && !this.opts.demoMode) {
+        if (sp.team === this.humanSide && !this.opts.demoMode) {
           this.activePlayer = sp.takers[sp.activeTakerIdx];
           if (sp.kind === 'throwin') {
             this.banner(
@@ -851,7 +1122,7 @@
         this.goalReturnState = null;
         this.resetPositions(ks);
         this.phase = 'playing';
-        if (ks === 'home') {
+        if (ks === this.humanSide) {
           this.sfx('playWhistle', false);
           this.banner('SAÍDA DE BOLA!', 'info');
         }
@@ -946,20 +1217,22 @@
 
     handleKickoffCommand(code) {
       const p = this.ballOwner;
-      if (!p || p.side !== 'home') return;
+      if (!p || p.side !== this.humanSide) return;
       this.kickoffWaiting = false;
       this.onFirstKickoffTouch();
 
-      const aimingBack = !!this.keys.ArrowLeft || this.joyVec.x < -0.35;
+      const aimingBack = this.humanSide === 'home'
+        ? (!!this.keys.ArrowLeft || this.joyVec.x < -0.35)
+        : (!!this.keys.ArrowRight || this.joyVec.x > 0.35);
       if (code === 'KeyA' && aimingBack) {
-        const gk = this.players.find((m) => m.side === 'home' && m.isGK);
+        const gk = this.players.find((m) => m.side === this.humanSide && m.isGK);
         if (gk) {
           this.ballOwner = null;
           this.ballLockTimer = 0.22;
           this.ballSpin = 0;
-          this.lastTouchTeam = 'home';
+          this.lastTouchTeam = this.humanSide;
           this.lastPassFromHuman = true;
-          this.stats.passes.home++;
+          this.stats.passes[this.humanSide]++;
           this.passAssist = { target: gk, timer: 2.2, lead: false, chestControl: true };
 
           const dx = gk.pos.x - p.pos.x;
@@ -984,9 +1257,9 @@
       }
 
       // Qualquer outro comando na saída de bola: toca para o companheiro mais próximo!
-      const mates = this.players.filter((m) => m.side === 'home' && m !== p && !m.isGK);
+      const mates = this.players.filter((m) => m.side === this.humanSide && m !== p && !m.isGK);
       mates.sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos));
-      const nearest = mates[0] || this.players.find((m) => m.side === 'home' && m !== p);
+      const nearest = mates[0] || this.players.find((m) => m.side === this.humanSide && m !== p);
       this.executePass(p, nearest, false, false, false);
     }
 
@@ -999,26 +1272,45 @@
       this.banner('GOLEIRO NO PÉ — SAI JOGANDO!', 'info');
     }
 
-    // E (toque rápido com a posse): Lançamento longo rasteiro (enfiada por trás da marcação no espaço vazio!)
-    handleActionETap() {
+    // E (toque ou segurado com a posse, inclusive no Tiro de Meta): Lançamento rasteiro (enfiada) com força proporcional ao tempo pressionado!
+    // Detecta um companheiro próximo na direção e lança SEMPRE levemente à frente dele (nunca exatamente na reta/pé dele)!
+    handleActionETap(power) {
       const p = this.activePlayer;
       if (!p || p.stunTimer > 0 || this.ballOwner !== p) return;
+      const pwr = clamp(power !== undefined ? power : 0.45, 0.22, 1.0);
+      const attackDir = p.side === 'home' ? 1 : -1;
       const dir = this.getInputDir();
-      // Escolhe o companheiro mais avançado ou na direção apontada para correr no espaço vazio
+
+      // Permite frente, diagonais e cima/baixo (apenas impede recuo para trás do próprio ataque)
+      let aimX = dir.active ? dir.x : attackDir;
+      let aimZ = dir.active ? dir.z : 0;
+      if (aimX * attackDir < 0) aimX = 0;
+      if (Math.hypot(aimX, aimZ) < 0.1) aimX = attackDir;
+      const aimLen = Math.hypot(aimX, aimZ);
+      aimX /= aimLen;
+      aimZ /= aimLen;
+
+      // Detecta o melhor companheiro próximo na direção apontada (mais força prioriza alvos mais distantes!)
       const mates = this.players.filter((m) => m.side === p.side && m !== p && !m.isGK);
-      mates.sort((a, b) => b.pos.x - a.pos.x);
-      const target = this.findBestPassTarget(p, dir, 1.5) || mates[0];
+      const minDist = pwr > 0.68 ? 5.5 : 1.0;
+      const target = this.findBestPassTarget(p, { x: aimX, z: aimZ }, minDist)
+        || this.findBestPassTarget(p, { x: aimX, z: aimZ }, 1.0)
+        || mates.slice().sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
       if (!target) return;
 
-      // Calcula espaço vazio atrás da marcação (+X para home)
-      const spaceX = clamp(Math.max(target.pos.x + 5.2, p.pos.x + 6.5), -this.B.halfLength + 2.5, this.B.halfLength - 2.2);
-      const spaceZ = clamp(target.pos.z + (dir.active ? dir.z * 2.2 : 0), -this.B.halfWidth + 1.4, this.B.halfWidth - 1.4);
+      // Lança SEMPRE levemente à frente do companheiro no sentido do ataque/corrida (distância cresce com a força segurada!)
+      const leadFwd = (this.isField ? 3.8 : 2.2) + pwr * (this.isField ? 4.8 : 2.4);
+      const leadSide = Math.abs(aimZ) > 0.35 ? Math.sign(aimZ) * (this.isField ? 1.4 : 0.85) : 0;
+      const spaceX = clamp(target.pos.x + attackDir * leadFwd, -this.B.halfLength + 2.0, this.B.halfLength - 2.0);
+      const spaceZ = clamp(target.pos.z + leadSide, -this.B.halfWidth + 1.2, this.B.halfWidth - 1.2);
 
+      p.gkHoldingHands = false;
       this.ballOwner = null;
       this.ballLockTimer = 0.20;
       this.ballSpin = 0;
       this.passAssist = null; // Enfiada de botão E solto NÃO tem recepção automática (jogador corre para pegar!)
       this.kickoffWaiting = false;
+      this.onFirstKickoffTouch();
       this.lastTouchTeam = p.side;
       this.lastPassFromHuman = true;
       this.stats.passes[p.side]++;
@@ -1026,7 +1318,7 @@
       const dx = spaceX - p.pos.x;
       const dz = spaceZ - p.pos.z;
       const dist = Math.max(0.6, Math.hypot(dx, dz));
-      const speed = clamp(dist * 1.42 + 4.8, 13.5, 21.5);
+      const speed = clamp(dist * (1.15 + pwr * 0.45) + 3.8 + pwr * 5.2, 11.5, 25.5);
 
       this.ballPos.set(p.pos.x + (dx / dist) * 0.5, 0.14, p.pos.z + (dz / dist) * 0.5);
       this.ballVel.set((dx / dist) * speed, 0.25, (dz / dist) * speed);
@@ -1044,7 +1336,7 @@
       target.vel.z = (runDz / runD) * 7.8;
       this.activePlayer = target;
 
-      this.sfx('playPass', 0.85);
+      this.sfx('playPass', 0.78 + pwr * 0.25);
       this.banner('ENFIADA NO ESPAÇO!', 'info');
     }
 
@@ -1059,9 +1351,29 @@
         this.passCharge = 0.18;
         this.passOneTwoMode = !!this.keys.KeyE;
       } else {
-        const candidates = this.players.filter((x) => x.side === 'home' && x !== p);
+        // S sem bola: alterna para o jogador mais próximo da bola (inclusive o goleiro!).
+        // Se estiver pressionando alguma seta junto com S, prioriza o jogador mais próximo da bola naquela direção!
+        const candidates = this.players.filter((x) => x.side === this.humanSide && x !== p);
+        if (!candidates.length) return;
+        const dir = this.getRawInputVec();
+        if (dir.active) {
+          const scored = candidates.map((c) => {
+            const vx = c.pos.x - p.pos.x;
+            const vz = c.pos.z - p.pos.z;
+            const vLen = Math.max(0.05, Math.hypot(vx, vz));
+            const dot = (vx * dir.x + vz * dir.z) / vLen;
+            const distBall = c.pos.distanceTo(this.ballPos);
+            return { c: c, dot: dot, distBall: distBall };
+          });
+          const inDir = scored.filter((item) => item.dot > 0.20);
+          if (inDir.length) {
+            inDir.sort((a, b) => (a.distBall + (1 - a.dot) * 3.8) - (b.distBall + (1 - b.dot) * 3.8));
+            this.activePlayer = inDir[0].c;
+            return;
+          }
+        }
         candidates.sort((a, b) => a.pos.distanceTo(this.ballPos) - b.pos.distanceTo(this.ballPos));
-        if (candidates[0]) this.activePlayer = candidates[0];
+        this.activePlayer = candidates[0];
       }
     }
 
@@ -1091,7 +1403,7 @@
         this.lobCharging = true;
         this.lobCharge = 0.18;
         this.lobSpecialMode = !!this.keys.KeyE;
-      } else if (!this.ballOwner && this.isBallHeadingToGK('home')) {
+      } else if (!this.ballOwner && this.isBallHeadingToGK(this.humanSide)) {
         // Comando antecipado de cruzamento/lançamento de primeira enquanto a bola recuada chega ao goleiro!
         this.gkBackpassQueue = { action: 'lob', timer: 1.85 };
       } else if (p.challengeCooldown <= 0) {
@@ -1132,52 +1444,72 @@
       this.executePass(p, target, true, false, false, power);
     }
 
-    // E+A: Assistência aérea para jogador na área finalizar de Voleio ou Bicicleta!
-    executeAerialAssist(passer) {
+    // E+A: Assistência aérea para companheiro finalizar de Bicicleta (à frente da bola) ou Voleio (atrás da bola)!
+    executeAerialAssist(passer, power) {
       const attackDir = passer.side === 'home' ? 1 : -1;
-      const boxX = attackDir * (this.B.halfLength - 3.6);
+      const boxX = attackDir * (this.B.halfLength - (this.isField ? 6.5 : 3.6));
       const mates = this.players.filter((m) => m.side === passer.side && m !== passer && !m.isGK);
       if (!mates.length) return;
 
-      // Escolhe o companheiro mais próximo da área adversária
-      mates.sort((a, b) => Math.hypot(a.pos.x - boxX, a.pos.z) - Math.hypot(b.pos.x - boxX, b.pos.z));
-      const target = mates[0];
+      // Escolhe o melhor companheiro na direção apontada ou o mais próximo da área adversária
+      const dir = this.getInputDir();
+      let target = null;
+      if (dir.active) {
+        target = this.findBestPassTarget(passer, dir, 1.5);
+      }
+      if (!target) {
+        mates.sort((a, b) => Math.hypot(a.pos.x - boxX, a.pos.z) - Math.hypot(b.pos.x - boxX, b.pos.z));
+        target = mates[0];
+      }
 
-      // Ponto aéreo na área onde o companheiro vai atacar a bola
-      const destX = clamp(boxX, -this.B.halfLength + 2.2, this.B.halfLength - 2.2);
-      const destZ = clamp(target.pos.z * 0.55, -2.6, 2.6);
+      // Ponto aéreo de assistência próximo ao companheiro (levemente adiantado, sem nunca chutar direto pro gol!)
+      const boxLimitX = this.B.halfLength - (this.isField ? 4.2 : 2.6);
+      const leadX = this.isField ? 2.4 : 1.35;
+      const destX = clamp(target.pos.x + attackDir * leadX, -boxLimitX, boxLimitX);
+      const destZ = clamp(target.pos.z * 0.88, -this.B.halfWidth + 1.8, this.B.halfWidth - 1.8);
 
       this.ballOwner = null;
       this.ballLockTimer = 0.22;
       this.ballSpin = 0;
+      this.passAssist = null;
       this.kickoffWaiting = false;
+      this.onFirstKickoffTouch();
+      this.lastActionWasShot = false;
       this.lastTouchTeam = passer.side;
       this.lastPassFromHuman = true;
       this.stats.passes[passer.side]++;
 
       const dx = destX - passer.pos.x;
       const dz = destZ - passer.pos.z;
-      const dist = Math.max(0.8, Math.hypot(dx, dz));
-      const flightTime = clamp(dist / 8.6, 0.75, 1.35);
-      // Arco alto por cima da marcação (chegando no ponto de voleio/bicicleta ~1.9m)
-      const vy = (1.95 - 0.22 + 0.5 * 16.5 * flightTime * flightTime) / flightTime;
+      const dist = Math.max(1.2, Math.hypot(dx, dz));
+      const pwr = clamp(power !== undefined ? power : 0.45, 0.2, 1.0);
+      // Velocidade horizontal suave de cruzamento/assistência em arco alto (não chute forte!)
+      const cruiseSpeed = this.isField ? (8.2 + pwr * 4.4) : (6.6 + pwr * 3.0);
+      const flightTime = clamp(dist / cruiseSpeed, 0.78, 1.75);
+      // Arco alto por cima da marcação chegando descendo na altura ideal de voleio/bicicleta (~1.68m)
+      const vy = clamp((1.68 - 0.24 + 0.5 * 16.5 * flightTime * flightTime) / flightTime, 7.2, 14.2);
 
       this.ballPos.set(passer.pos.x + (dx / dist) * 0.5, 0.24, passer.pos.z + (dz / dist) * 0.5);
-      this.ballVel.set(dx / flightTime, clamp(vy, 8.2, 12.8), dz / flightTime);
+      this.ballVel.set(dx / flightTime, vy, dz / flightTime);
 
       passer.facing = Math.atan2(dx, dz);
       passer.animId = 'lancamento_alto';
       passer.animTime = 0;
       passer.actionLock = 0.40;
 
+      // Seleção do jogador só troca quando a bola estiver chegando perto do destino final!
       this.aerialAssist = {
+        side: passer.side,
+        passer: passer,
         target: target,
         dest: new THREE.Vector3(destX, 0, destZ),
-        timer: 2.2
+        flightTime: flightTime,
+        elapsed: 0,
+        switched: false,
+        timer: flightTime + 1.4
       };
-      this.activePlayer = target;
-      this.sfx('playShoot', 0.95);
-      this.banner('ASSISTÊNCIA AÉREA NA ÁREA!', 'info');
+      this.sfx('playPass', 0.95);
+      this.banner('ASSISTÊNCIA AÉREA!', 'info');
     }
 
     // Q: 5 Dribles especiais com a posse de bola (Q+→ Elástico, Q+← Giro 360°, Q+↑ Puxada Cima, Q+↓ Puxada Baixo, Q+Q Salto nos Tornozelos)
@@ -1204,13 +1536,13 @@
           animId = 'drible_salto_tornozelos';
           duration = 0.64;
           label = 'SALTO COM A BOLA NOS TORNOZELOS!';
-        } else if (this.keys.ArrowRight || this.joyVec.x > 0.45) {
+        } else if ((atkDir > 0 && (this.keys.ArrowRight || this.joyVec.x > 0.45)) || (atkDir < 0 && (this.keys.ArrowLeft || this.joyVec.x < -0.45))) {
           // 1) Q + Frente: Elástico (empurra fora, puxa dentro, corpo esquiva pro lado e volta atrás do adversário em velocidade)
           type = 'elastico';
           animId = 'drible_elastico';
           duration = 0.56;
           label = 'ELÁSTICO!';
-        } else if (this.keys.ArrowLeft || this.joyVec.x < -0.45) {
+        } else if ((atkDir > 0 && (this.keys.ArrowLeft || this.joyVec.x < -0.45)) || (atkDir < 0 && (this.keys.ArrowRight || this.joyVec.x > 0.45))) {
           // 2) Q + Trás: Giro 360° protegendo a bola com leve avanço pelo adversário
           type = 'giro_360';
           animId = 'drible_360';
@@ -1265,8 +1597,74 @@
 
         this.sfx('playKick', 0.55);
         this.banner(label, 'info');
-      } else if (p.challengeCooldown <= 0) {
-        this.executeStandingTackle(p);
+      } else {
+        // Sem a bola: se o adversário (ou bola solta) está dentro da nossa área, Q manda o GOLEIRO sair em cima da bola!
+        const oppThreatInBox = (!this.ballOwner || this.ballOwner.side !== this.humanSide) && this.isBallInOwnBox(this.humanSide);
+        if (oppThreatInBox) {
+          const gk = this.players.find((pl) => pl.side === this.humanSide && pl.isGK);
+          if (gk) {
+            if (p === gk) {
+              this.executeGKDiveGrab(gk);
+            } else {
+              gk.gkRushTimer = 1.65;
+              this.banner('GOLEIRO SAI NA BOLA!', 'info');
+            }
+            return;
+          }
+        }
+        if (p.challengeCooldown <= 0) {
+          this.executeStandingTackle(p);
+        }
+      }
+    }
+
+    isBallInOwnBox(side) {
+      const ownGoalX = side === 'home' ? -this.B.halfLength : this.B.halfLength;
+      if (this.isField) {
+        return Math.abs(this.ballPos.x - ownGoalX) <= (this.B.boxDepth || 13.5) + 1.5
+          && Math.abs(this.ballPos.z) <= (this.B.boxHalfWidth || 12.5) + 1.0;
+      }
+      return Math.hypot(this.ballPos.x - ownGoalX, this.ballPos.z) <= (this.B.areaRadius || 5.8) + 1.2;
+    }
+
+    // Goleiro se joga com os braços abertos tentando agarrar a bola (saída no Q ou manual com S + D/Q)!
+    executeGKDiveGrab(gk) {
+      if (gk.challengeCooldown > 0) return;
+      gk.gkRushTimer = 0;
+      gk.challengeCooldown = 0.90;
+      const dx = this.ballPos.x - gk.pos.x;
+      const dz = this.ballPos.z - gk.pos.z;
+      const d = Math.max(0.1, Math.hypot(dx, dz));
+      const nx = dx / d;
+      const nz = dz / d;
+      gk.facing = Math.atan2(nx, nz);
+      gk.vel.set(nx * 7.8, 0, nz * 7.8);
+      gk.animId = Math.abs(nz) > 0.55 ? 'gk_defesa_rasteira' : 'gk_defesa_cruz';
+      gk.animTime = 0;
+      gk.actionLock = 0.52;
+
+      if (d < 2.25) {
+        const victim = this.ballOwner;
+        if (!victim || victim.side !== gk.side) {
+          const gkPower = (gk.data.defending || 80) + (gk.data.acceleration || 76) * 0.25 + 10 + (Math.random() * 20 - 10);
+          const offPower = victim ? ((victim.data.dribbling || 78) + (victim.dribbleBoost > 0 ? 18 : 0) + (Math.random() * 20 - 10)) : 40;
+          if (!victim || gkPower >= offPower) {
+            if (victim) victim.stunTimer = 0.45;
+            this.ballOwner = gk;
+            gk.gkHoldingHands = true;
+            this.lastTouchTeam = gk.side;
+            this.ballLockTimer = 0.28;
+            gk.stealImmunity = 0.80;
+            this.passAssist = null;
+            this.stats.saves[gk.side]++;
+            this.sfx('playGoalkeeperCatch');
+            this.sfx('playSupportersNormal');
+            this.banner('SAÍDA CORAJOSA DO GOLEIRO!', 'info');
+            if (gk.side === this.humanSide && !this.opts.demoMode) this.activePlayer = gk;
+          } else if (victim) {
+            victim.stealImmunity = 0.45;
+          }
+        }
       }
     }
 
@@ -1279,15 +1677,11 @@
         this.shotCharging = true;
         this.shotCharge = 0.15;
         this.shotCurveMode = !!this.keys.KeyE;
-      } else if (!this.ballOwner && this.isBallHeadingToGK('home')) {
+      } else if (!this.ballOwner && this.isBallHeadingToGK(this.humanSide)) {
         // Comando antecipado de chute de primeira para frente enquanto a bola recuada chega ao goleiro!
         this.gkBackpassQueue = { action: 'shoot', timer: 1.85 };
       } else if (p.isGK) {
-        const dir = this.getInputDir();
-        p.animId = Math.abs(dir.z) > 0.3 ? 'gk_defesa_rasteira' : 'gk_defesa_cruz';
-        p.animTime = 0;
-        p.actionLock = 0.48;
-        p.vel.z += dir.z * 7.5;
+        this.executeGKDiveGrab(p);
       } else if (p.challengeCooldown <= 0) {
         this.executeStandingTackle(p);
       }
@@ -1388,7 +1782,7 @@
       this.lastTouchTeam = gk.side;
       this.lastPassFromHuman = false;
 
-      const dir = gk.side === 'home' && !this.opts.demoMode
+      const dir = gk.side === this.humanSide && !this.opts.demoMode
         ? this.getInputDir()
         : { x: gk.side === 'home' ? 1 : -1, z: (Math.random() - 0.5) * 0.4 };
       const len = Math.max(0.05, Math.hypot(dir.x, dir.z));
@@ -1426,7 +1820,7 @@
 
     executeGKFirstTimeClear(gk, mode) {
       const attackDir = gk.side === 'home' ? 1 : -1;
-      const aim = (gk.side === 'home' && !this.opts.demoMode && this.smoothInputActive)
+      const aim = (gk.side === this.humanSide && !this.opts.demoMode && this.smoothInputActive)
         ? this.getInputDir()
         : { x: attackDir, z: (Math.random() - 0.5) * 0.45 };
       let dx = aim.x * attackDir > 0.25 ? aim.x : attackDir;
@@ -1442,7 +1836,7 @@
       this.passAssist = null;
       this.lastTouchTeam = gk.side;
       this.lastActionWasShot = false;
-      this.lastPassFromHuman = (gk.side === 'home' && !this.opts.demoMode);
+      this.lastPassFromHuman = (gk.side === this.humanSide && !this.opts.demoMode);
 
       if (mode === 'header') {
         const speed = 13.5 + Math.random() * 2.5;
@@ -1540,7 +1934,7 @@
         victim.stunTimer = 0.35;
         this.stats.tackles[actor.side]++;
         this.sfx('playTackleSuccess');
-        if (actor.side === 'home' && !this.opts.demoMode) this.activePlayer = actor;
+        if (actor.side === this.humanSide && !this.opts.demoMode) this.activePlayer = actor;
       } else {
         // Atacante protege e escapa sem truncar o jogo!
         victim.stealImmunity = 0.55;
@@ -1550,7 +1944,7 @@
 
     // Ombrada física (botão A sem bola): disputa física DEF + peso vs DRI + peso
     executeShoulderCharge(actor) {
-      const dir = actor.side === 'home' && !this.opts.demoMode
+      const dir = actor.side === this.humanSide && !this.opts.demoMode
         ? this.getInputDir()
         : { x: Math.sin(actor.facing), z: Math.cos(actor.facing) };
 
@@ -1580,7 +1974,7 @@
         actor.stealImmunity = 0.70;
         this.stats.tackles[actor.side]++;
         this.sfx('playTackleSuccess');
-        if (actor.side === 'home' && !this.opts.demoMode) this.activePlayer = actor;
+        if (actor.side === this.humanSide && !this.opts.demoMode) this.activePlayer = actor;
         if (this.isClandestino) this.banner('OMBRADA SEM FALTA!', 'info');
       } else {
         // Atacante segura no corpo e continua fluindo
@@ -1594,7 +1988,7 @@
     // - Se bola fora de posse (ou interceptação de chute rasteiro): NUNCA é falta!
     // - Se bola em posse de adversário e carrinho acerta o portador (fora do modo clandestino): É FALTA!
     executeSlideTackle(actor) {
-      const dir = actor.side === 'home' && !this.opts.demoMode
+      const dir = actor.side === this.humanSide && !this.opts.demoMode
         ? this.getInputDir()
         : { x: Math.sin(actor.facing), z: Math.cos(actor.facing) };
 
@@ -1619,7 +2013,7 @@
           this.stats.tackles[actor.side]++;
           this.sfx('playTackleSuccess');
           this.banner('INTERCEPTAÇÃO LIMPA!', 'info');
-          if (actor.side === 'home' && !this.opts.demoMode) this.activePlayer = actor;
+          if (actor.side === this.humanSide && !this.opts.demoMode) this.activePlayer = actor;
         }
         return;
       }
@@ -1638,7 +2032,7 @@
           actor.stealImmunity = 0.70;
           this.stats.tackles[actor.side]++;
           this.sfx('playTackleSuccess');
-          if (actor.side === 'home' && !this.opts.demoMode) this.activePlayer = actor;
+          if (actor.side === this.humanSide && !this.opts.demoMode) this.activePlayer = actor;
           this.banner('CARRINHO LIBERADO!', 'info');
         } else {
           // Modo Oficial / Quadra de Bairro: carrinho no portador em posse é FALTA!
@@ -1656,6 +2050,14 @@
       if (this.isClandestino) return;
       this.fouls[offendingSide]++;
       this.sfx('playWhistle', true);
+
+      // Cartões em faltas mais duras (carrinho / pênalti)
+      const cardRoll = Math.random();
+      if (cardRoll < 0.08) {
+        this.stats.cards[offendingSide].red++;
+      } else if (cardRoll < 0.48) {
+        this.stats.cards[offendingSide].yellow++;
+      }
 
       const victimSide = offendingSide === 'home' ? 'away' : 'home';
       const defGoalX = offendingSide === 'home' ? -this.B.halfLength : this.B.halfLength;
@@ -1712,14 +2114,44 @@
       return new THREE.Vector3(bestX, 0, bestZ);
     }
 
+    completeGoalKickSetup(sp) {
+      const gk = sp.takers[0];
+      this.finishSetPiece();
+      if (!gk) return;
+      gk.pos.copy(sp.spot);
+      gk.vel.set(0, 0, 0);
+      gk.facing = gk.side === 'home' ? Math.PI / 2 : -Math.PI / 2;
+      // No futsal: reposição com a mão (gkHoldingHands = true); no campo: bola no chão na pequena área (com os pés)!
+      gk.gkHoldingHands = !this.isField;
+      gk.actionLock = gk.side === this.humanSide ? 0.15 : 0.75;
+      gk.animId = gk.gkHoldingHands ? 'gk_segurando_bola' : 'gk_idle';
+      this.ballPos.set(gk.pos.x, gk.gkHoldingHands ? 1.05 : 0.13, gk.pos.z);
+      this.ballVel.set(0, 0, 0);
+      this.ballSpin = 0;
+      this.passAssist = null;
+      this.ballOwner = gk;
+      this.lastTouchTeam = gk.side;
+      this.ballLockTimer = 0.25;
+      if (gk.side === this.humanSide && !this.opts.demoMode) {
+        this.activePlayer = gk;
+        this.banner(
+          this.isField
+            ? 'TIRO DE META: S Toca • A Lançamento • D Chute (Segure p/ força)'
+            : 'REPOSIÇÃO DO GOLEIRO (MÃOS): S Toca • A Alto • E+A Rasteiro • D Chutão • E+W No Pé',
+          'info'
+        );
+      }
+    }
+
     startSetPiece(kind, team, spot) {
       this.ballOwner = null;
       this.ballSpin = 0;
       this.shotCharging = false;
       this.shotCharge = 0;
       this.shotCurveMode = false;
-      const usesBallFetch = (kind === 'throwin' || kind === 'corner');
-      // No lateral e no escanteio, mantemos a bola rolando/voando até bater na placa de publicidade e rebater!
+      const isGoalKick = kind === 'goalkick';
+      const usesBallFetch = (kind === 'throwin' || kind === 'corner' || isGoalKick);
+      // No lateral, escanteio e tiro de meta, mantemos a bola rolando/voando até bater na placa de publicidade e rebater!
       if (!usesBallFetch) {
         this.ballVel.set(0, 0, 0);
         this.ballPos.set(spot.x, 0.13, spot.z);
@@ -1738,18 +2170,32 @@
       toGoal.normalize();
       const perp = new THREE.Vector3(-toGoal.z, 0, toGoal.x);
 
-      // Escolhe cobradores: no lateral é sempre 1 jogador indo com calma para a linha + 1 companheiro se aproximando para dar opção!
+      // Escolhe cobradores: no tiro de meta é o GOLEIRO; no lateral 1 jogador + opção; no pênalti 1 cobrador; demais 2 cobradores!
       const atkLine = this.players.filter((p) => p.side === team && !p.isGK);
       atkLine.sort((a, b) => a.pos.distanceTo(spot) - b.pos.distanceTo(spot));
-      const taker1 = atkLine[0] || this.players.find((p) => p.side === team);
+      const teamGK = this.players.find((p) => p.side === team && p.isGK);
+      const taker1 = (isGoalKick && teamGK) ? teamGK : (atkLine[0] || this.players.find((p) => p.side === team));
       const isThrowIn = kind === 'throwin';
-      const taker2 = isThrowIn ? null : (atkLine[1] || null);
+      const isPenalty = kind === 'penalty';
+      const isOffside = kind === 'offside';
+      const taker2 = (isThrowIn || isPenalty || isGoalKick || isOffside) ? null : (atkLine[1] || null);
       const throwinOption = isThrowIn ? (atkLine[1] || null) : null;
       const takers = taker2 ? [taker1, taker2] : [taker1];
 
       let initialAimAngle = Math.atan2(toGoal.x, toGoal.z);
 
-      if (isThrowIn) {
+      if (isGoalKick) {
+        taker1.setPieceTarget.copy(spot);
+        initialAimAngle = team === 'home' ? Math.PI / 2 : -Math.PI / 2;
+      } else if (isOffside) {
+        // Impedimento: 1 jogador vai até a posição marcada para tocar ou lançar a bola!
+        taker1.setPieceTarget.set(
+          clamp(spot.x - attackDir * 0.85, -this.B.halfLength + 1.0, this.B.halfLength - 1.0),
+          0,
+          clamp(spot.z, -this.B.halfWidth + 1.0, this.B.halfWidth - 1.0)
+        );
+        initialAimAngle = team === 'home' ? Math.PI / 2 : -Math.PI / 2;
+      } else if (isThrowIn) {
         // Cobrador fica logo atrás da linha lateral (fora de campo/quadra) voltado para dentro!
         // No futsal, a bola fica exatamente em cima da linha e ele cobra com os pés!
         const edgeSign = spot.z >= 0 ? 1 : -1;
@@ -1766,6 +2212,13 @@
           throwinOption.setPieceTarget.set(optX, 0, optZ);
           initialAimAngle = Math.atan2(optX - spot.x, optZ - spot.z);
         }
+      } else if (isPenalty) {
+        // Pênalti: SOMENTE o cobrador (atrás da marca) e o goleiro adversário ficam dentro da área!
+        taker1.setPieceTarget.set(
+          clamp(spot.x - attackDir * 1.55, -this.B.halfLength + 1.0, this.B.halfLength - 1.0),
+          0,
+          spot.z
+        );
       } else {
         // Cobrador 1 atrás da bola, Cobrador 2 colado ao lado (pronto para toque curto S ou troca E+S!)
         taker1.setPieceTarget.set(
@@ -1784,10 +2237,24 @@
       }
 
       // Companheiros em jogada ensaiada:
+      // No PÊNALTI, todos os demais ficam FORA da grande área (e da meia-lua) prontos para invadir no rebote!
       // No ESCANTEIO, a maioria dos jogadores ALTOS se posiciona dentro da área (1ª trave, pênalti, 2ª trave, pequena área)!
-      const otherAtk = atkLine.slice(2);
+      const otherAtk = isGoalKick ? atkLine : ((isPenalty || isOffside) ? atkLine.slice(1) : atkLine.slice(2));
       const defSide = team === 'home' ? 'away' : 'home';
-      if (kind === 'corner') {
+      const penEdgeBase = this.isField ? ((this.B.boxDepth || 13.5) + 1.35) : ((this.B.areaRadius || 5.8) + 1.45);
+      const penArcClear = (zVal) => (this.isField && Math.abs(zVal) < 5.2 ? 2.4 : 0);
+
+      if (isPenalty) {
+        otherAtk.forEach((mate, idx) => {
+          const isEdgeRunner = idx < Math.max(2, Math.ceil(otherAtk.length * 0.72));
+          const sideSpread = (idx % 2 === 0 ? 1 : -1) * (1.8 + Math.floor(idx / 2) * (this.isField ? 2.6 : 1.7));
+          const zPos = clamp(sideSpread, -this.B.halfWidth + 1.8, this.B.halfWidth - 1.8);
+          const extraDepth = isEdgeRunner ? penArcClear(zPos) : (this.isField ? 9.5 : 4.2);
+          const xPos = clamp(targetGoal.x - attackDir * (penEdgeBase + extraDepth), -this.B.halfLength + 2.5, this.B.halfLength - 2.5);
+          mate.setPieceRole = 'penalty_wait';
+          mate.setPieceTarget.set(xPos, 0, zPos);
+        });
+      } else if (kind === 'corner') {
         const byHeight = otherAtk.slice().sort((a, b) => (b.data.height || 176) - (a.data.height || 176));
         const cornerSign = spot.z >= 0 ? 1 : -1;
         const boxCount = this.isField ? Math.max(5, Math.ceil(byHeight.length * 0.68)) : Math.min(2, byHeight.length);
@@ -1845,7 +2312,7 @@
       taker1.setPieceRole = 'taker';
       if (taker2) taker2.setPieceRole = 'taker';
       const atkGK = this.players.find((p) => p.side === team && p.isGK);
-      if (atkGK) {
+      if (atkGK && !isGoalKick) {
         // Escanteio no final: perdendo + mais da metade do 2º tempo + time agressivo/ataque alto -> GOLEIRO VAI PARA A ÁREA!
         const isLosing = this.score[team] < this.score[defSide];
         const pastHalf2nd = this.half === 2 && this.timeRemaining <= (this.opts.halfMinutes * 60) * 0.5;
@@ -1923,7 +2390,19 @@
       } else {
         // Sem barreira (escanteio, lateral, pênalti, tiro livre 10m): defensores marcam adversários ou se posicionam taticamente
         defLine.forEach((d, idx) => {
-          if (kind === 'penalty' || kind === 'freekick10m') {
+          if (isPenalty) {
+            // Todos os defensores ficam FORA da grande área (e da meia-lua) prontos para invadir no rebote!
+            const isEdgeDef = idx < Math.max(2, Math.ceil(defLine.length * 0.78));
+            const sideSpread = (idx % 2 === 0 ? -1 : 1) * (2.6 + Math.floor(idx / 2) * (this.isField ? 2.6 : 1.7));
+            const zPos = clamp(sideSpread, -this.B.halfWidth + 1.6, this.B.halfWidth - 1.6);
+            const extraDepth = isEdgeDef ? penArcClear(zPos) : (this.isField ? 6.5 : 3.2);
+            d.setPieceRole = 'penalty_wait';
+            d.setPieceTarget.set(
+              clamp(targetGoal.x - attackDir * (penEdgeBase + extraDepth), -this.B.halfLength + 2.5, this.B.halfLength - 2.5),
+              0,
+              zPos
+            );
+          } else if (kind === 'freekick10m') {
             d.setPieceRole = 'tactical_walk';
             d.setPieceTarget.set(spot.x - attackDir * 3.5, 0, (idx - 1.5) * 2.2);
           } else {
@@ -1945,7 +2424,11 @@
 
       const defGK = this.players.find((p) => p.side === defSide && p.isGK);
       if (defGK) {
-        defGK.setPieceTarget.set(targetGoal.x - attackDir * 0.9, 0, clamp(spot.z * 0.12, -0.7, 0.7));
+        defGK.setPieceTarget.set(
+          targetGoal.x - attackDir * (isPenalty ? 0.65 : 0.9),
+          0,
+          isPenalty ? 0 : clamp(spot.z * 0.12, -0.7, 0.7)
+        );
       }
 
       this.setPiece = {
@@ -1958,39 +2441,32 @@
         hasWall: hasWall,
         wallCenter: wallCenter,
         aimAngle: initialAimAngle,
-        setupTimer: usesBallFetch ? 1.55 : 1.25,
-        aiTimer: isThrowIn ? 1.35 : 1.05,
+        setupTimer: (usesBallFetch || isOffside) ? 1.55 : 1.25,
+        aiTimer: (isThrowIn || isOffside) ? 1.35 : 1.05,
         fetchStage: usesBallFetch ? 'fetch' : 'done', // 'fetch' -> 'pickup' -> 'carry' -> 'place' -> 'done'
         fetchTimer: 0,
         fetchMaxWait: 3.8,
         adBoardHit: false,
         helperPlayer: null,
         helperPassDone: false,
-        foulAdjustBall: kind === 'foul' && Math.random() < 0.55,
+        foulAdjustBall: (kind === 'foul' || isOffside) && Math.random() < 0.55,
         foulAdjustTimer: 0.68,
         foulAdjustDone: false
       };
 
-      if (team === 'home' && !this.opts.demoMode) {
+      if (team === this.humanSide && !this.opts.demoMode) {
         this.activePlayer = taker1;
       }
 
       this.phase = 'setpiece_setup';
     }
 
-    // E+S na bola parada: alterna o batedor entre os 2 cobradores juntos
-    // S na bola parada: toca rasteiro para o parceiro mais próximo na direção (inclusive o que está do lado!)
+    // S na bola parada: E+S troca batedor; segurar S carrega força/distância do passe rasteiro!
     handleSetPieceS() {
       const sp = this.setPiece;
       if (!sp) return;
 
-      if (sp.kind === 'corner' && !this.keys.KeyE) {
-        // Escanteio Tática 5: companheiro vem correndo e toca curto quase na região da cobrança!
-        this.executeCornerTactic(5);
-        return;
-      }
-
-      if (this.keys.KeyE && sp.takers.length > 1) {
+      if (this.keys.KeyE && sp.takers.length > 1 && sp.kind !== 'corner') {
         // Alterna o batedor!
         const oldTaker = sp.takers[sp.activeTakerIdx];
         sp.activeTakerIdx = 1 - sp.activeTakerIdx;
@@ -2006,100 +2482,163 @@
         return;
       }
 
-      // S: passe rasteiro para o parceiro mais próximo na direção (inclusive o 2º cobrador do lado ou opção do lateral!)
+      this.passCharging = true;
+      this.passCharge = 0.18;
+      this.passOneTwoMode = false;
+    }
+
+    releaseSetPiecePass() {
+      const sp = this.setPiece;
+      this.passCharging = false;
+      const power = clamp(this.passCharge, 0.22, 1.0);
+      this.passCharge = 0;
+      this.passOneTwoMode = false;
+      if (!sp) return;
+
+      if (sp.kind === 'corner') {
+        this.executeCornerTactic(5, power);
+        return;
+      }
+
       const taker = sp.takers[sp.activeTakerIdx];
       const dir = this.getSetPieceAimVec();
-      const target = (sp.kind === 'throwin' && sp.throwinOption && Math.random() < 0.0 ? sp.throwinOption : null)
+      const minDist = power > 0.68 ? 4.5 : 0.4;
+      const target = this.findBestPassTarget(taker, dir, minDist)
         || this.findBestPassTarget(taker, dir, 0.4)
         || sp.throwinOption;
       const wasFieldThrowIn = sp.kind === 'throwin' && this.isField;
       const wasThrowIn = sp.kind === 'throwin';
       const spotCopy = sp.spot.clone();
       this.finishSetPiece();
-      this.executePass(taker, target, false, false, false, wasFieldThrowIn ? 0.42 : 0.48);
+      this.executePass(taker, target, false, false, false, power);
       if (wasThrowIn) {
         this.ballPos.x = spotCopy.x;
         this.ballPos.z = clamp(spotCopy.z, -this.B.halfWidth + 0.15, this.B.halfWidth - 0.15);
       }
       if (wasFieldThrowIn) {
         this.ballPos.y = 1.55;
-        this.ballVel.y = 2.6;
+        this.ballVel.y = 2.2 + power * 1.4;
         taker.animId = 'arremesso_lateral';
         taker.animTime = 0;
         taker.actionLock = 0.58;
       }
     }
 
-    // A na bola parada: lançamento alto
-    // E+A na bola parada: lançamento em profundidade rasteiro!
+    // A na bola parada: segurar A carrega força/distância do lançamento alto (E+A = profundidade rasteira)!
     handleSetPieceA() {
       const sp = this.setPiece;
       if (!sp) return;
+      this.lobCharging = true;
+      this.lobCharge = 0.18;
+      this.lobSpecialMode = !!this.keys.KeyE;
+    }
+
+    releaseSetPieceLob() {
+      const sp = this.setPiece;
+      this.lobCharging = false;
+      const power = clamp(this.lobCharge, 0.22, 1.0);
+      const isThroughGround = this.lobSpecialMode || !!this.keys.KeyE;
+      this.lobCharge = 0;
+      this.lobSpecialMode = false;
+      if (!sp) return;
+
       if (sp.kind === 'corner') {
-        // Escanteio: A = Tática 1 (Cruzamento alto meio da área); E+A = Tática 4 (Cruzamento rasteiro meia-lua!)
-        this.executeCornerTactic(this.keys.KeyE ? 4 : 1);
+        this.executeCornerTactic(isThroughGround ? 4 : 1, power);
         return;
       }
+
       const taker = sp.takers[sp.activeTakerIdx];
       const dir = this.getSetPieceAimVec();
-      const isThroughGround = !!this.keys.KeyE;
       const wasThrowIn = sp.kind === 'throwin';
       const wasFieldThrowIn = wasThrowIn && this.isField;
       const spotCopy = sp.spot.clone();
-      const target = this.findBestPassTarget(taker, dir, 1.5) || sp.throwinOption;
+      const minDist = power > 0.68 ? 6.0 : 1.5;
+      const target = this.findBestPassTarget(taker, dir, minDist)
+        || this.findBestPassTarget(taker, dir, 1.2)
+        || sp.throwinOption;
       this.finishSetPiece();
       if (wasFieldThrowIn) {
         this.banner('ARREMESSO LATERAL LONGO!', 'info');
-        this.executePass(taker, target, true, false, false, 0.72);
+        this.executePass(taker, target, true, false, false, power);
         this.ballPos.set(spotCopy.x, 1.60, clamp(spotCopy.z, -this.B.halfWidth + 0.15, this.B.halfWidth - 0.15));
         taker.animId = 'arremesso_lateral';
         taker.animTime = 0;
         taker.actionLock = 0.58;
       } else if (isThroughGround) {
         this.banner('PASSE EM PROFUNDIDADE!', 'info');
-        this.executePass(taker, target, false, false, true);
+        this.executePass(taker, target, false, false, true, power);
         if (wasThrowIn) this.ballPos.set(spotCopy.x, 0.16, clamp(spotCopy.z, -this.B.halfWidth + 0.15, this.B.halfWidth - 0.15));
       } else {
         this.banner('LANÇAMENTO ALTO!', 'info');
-        this.executePass(taker, target, true, false, false);
+        this.executePass(taker, target, true, false, false, power);
         if (wasThrowIn) this.ballPos.set(spotCopy.x, 0.16, clamp(spotCopy.z, -this.B.halfWidth + 0.15, this.B.halfWidth - 0.15));
       }
     }
 
-    // D na bola parada: começa a carregar força do chute (E+D = bola com curva!)
+    // E (toque ou segurado na bola parada): lançamento rasteiro em profundidade com força/distância proporcional ao tempo segurado!
+    handleSetPieceETap(power) {
+      const sp = this.setPiece;
+      if (!sp) return;
+      const pwr = clamp(power !== undefined ? power : 0.45, 0.22, 1.0);
+      const taker = sp.takers[sp.activeTakerIdx];
+      const dir = this.getSetPieceAimVec();
+      const wasThrowIn = sp.kind === 'throwin';
+      const wasFieldThrowIn = wasThrowIn && this.isField;
+      const spotCopy = sp.spot.clone();
+      const minDist = pwr > 0.68 ? 5.2 : 1.0;
+      const target = this.findBestPassTarget(taker, dir, minDist)
+        || this.findBestPassTarget(taker, dir, 1.0)
+        || sp.throwinOption;
+      this.finishSetPiece();
+      if (!target) {
+        this.executePass(taker, null, false, false, true, pwr);
+        return;
+      }
+      const attackDir = taker.side === 'home' ? 1 : -1;
+      const leadFwd = (this.isField ? 3.4 : 2.0) + pwr * (this.isField ? 4.8 : 2.4);
+      const spaceX = clamp(target.pos.x + attackDir * leadFwd, -this.B.halfLength + 1.8, this.B.halfLength - 1.8);
+      const spaceZ = clamp(target.pos.z + dir.z * (this.isField ? 1.3 : 0.7), -this.B.halfWidth + 1.2, this.B.halfWidth - 1.2);
+
+      this.ballOwner = null;
+      this.ballLockTimer = 0.22;
+      this.ballSpin = 0;
+      this.passAssist = null;
+      this.kickoffWaiting = false;
+      this.onFirstKickoffTouch();
+      this.lastTouchTeam = taker.side;
+      this.lastPassFromHuman = true;
+      this.stats.passes[taker.side]++;
+
+      const startX = wasThrowIn ? spotCopy.x : taker.pos.x;
+      const startZ = wasThrowIn ? clamp(spotCopy.z, -this.B.halfWidth + 0.15, this.B.halfWidth - 0.15) : taker.pos.z;
+      const dx = spaceX - startX;
+      const dz = spaceZ - startZ;
+      const dist = Math.max(0.6, Math.hypot(dx, dz));
+      const speed = clamp(dist * (1.15 + pwr * 0.45) + 4.0 + pwr * 5.5, 11.5, 26.5);
+
+      this.ballPos.set(startX + (dx / dist) * 0.45, wasFieldThrowIn ? 1.50 : 0.14, startZ + (dz / dist) * 0.45);
+      this.ballVel.set((dx / dist) * speed, wasFieldThrowIn ? (1.4 + pwr * 1.2) : 0.24, (dz / dist) * speed);
+      taker.facing = Math.atan2(dx, dz);
+      taker.animId = wasFieldThrowIn ? 'arremesso_lateral' : 'passe_curto_chapa';
+      taker.animTime = 0;
+      taker.actionLock = 0.42;
+      this.activePlayer = target;
+      this.sfx('playPass', 0.78 + pwr * 0.25);
+      this.banner('LANÇAMENTO RASTEIRO!', 'info');
+    }
+
+    // D na bola parada: começa a carregar força do chute / cobrança longa (E+D = bola com curva!)
     handleSetPieceDDown() {
-      if (this.setPiece && this.setPiece.kind === 'corner') {
-        // Escanteio: E+D = Tática 2 (Cruzamento alto 2ª trave pequena área); D = Tática 3 (Cruzamento alto 1ª trave pequena área)
-        this.executeCornerTactic(this.keys.KeyE ? 2 : 3);
-        return;
-      }
-      if (this.setPiece && this.setPiece.kind === 'throwin') {
-        // No lateral em campo (mãos) ou futsal/quadras (bola na linha, com o pé), D faz cobrança mais forte/longa
-        const sp = this.setPiece;
-        const taker = sp.takers[sp.activeTakerIdx];
-        const dir = this.getSetPieceAimVec();
-        const target = this.findBestPassTarget(taker, dir, 1.2) || sp.throwinOption;
-        const wasFieldThrowIn = this.isField;
-        const spotCopy = sp.spot.clone();
-        this.finishSetPiece();
-        this.executePass(taker, target, wasFieldThrowIn, false, !wasFieldThrowIn, 0.78);
-        this.ballPos.set(spotCopy.x, wasFieldThrowIn ? 1.60 : 0.16, clamp(spotCopy.z, -this.B.halfWidth + 0.15, this.B.halfWidth - 0.15));
-        if (wasFieldThrowIn) {
-          taker.animId = 'arremesso_lateral';
-          taker.animTime = 0;
-          taker.actionLock = 0.58;
-        }
-        return;
-      }
       this.shotCharging = true;
       this.shotCharge = 0.15;
       this.shotCurveMode = !!this.keys.KeyE;
     }
 
-    // Executa uma das 5 Táticas Oficiais de Escanteio (para jogador humano ou IA)
-    executeCornerTactic(tacticNum) {
+    // Executa uma das 5 Táticas Oficiais de Escanteio (para jogador humano ou IA), modulando força/distância se power for informado
+    executeCornerTactic(tacticNum, power) {
       const sp = this.setPiece;
       if (!sp || sp.kind !== 'corner') return;
+      const pwr = clamp(power !== undefined ? power : 0.62, 0.25, 1.0);
       const taker = sp.takers[sp.activeTakerIdx] || sp.takers[0];
       const team = sp.team;
       const attackDir = team === 'home' ? 1 : -1;
@@ -2168,14 +2707,15 @@
       const dist = Math.max(1.0, Math.hypot(dx, dz));
 
       if (isLow) {
-        const spd = clamp(dist * 1.35 + 5.5, 13.0, 22.0);
+        const spd = clamp(dist * (1.15 + pwr * 0.42) + 4.2 + pwr * 3.5, 11.5, 24.5);
         this.ballPos.set(taker.pos.x + (dx / dist) * 0.5, 0.14, taker.pos.z + (dz / dist) * 0.5);
         this.ballVel.set((dx / dist) * spd, 0.30, (dz / dist) * spd);
       } else {
-        const flightTime = clamp(dist / (this.isField ? 13.0 : 9.5), 0.72, 1.45);
-        const vy = (1.85 - 0.20 + 0.5 * 16.5 * flightTime * flightTime) / flightTime;
+        const spdDiv = (this.isField ? 10.5 : 8.0) + pwr * (this.isField ? 4.8 : 3.2);
+        const flightTime = clamp(dist / spdDiv, 0.68, 1.55);
+        const vy = (1.75 + pwr * 0.35 - 0.20 + 0.5 * 16.5 * flightTime * flightTime) / flightTime;
         this.ballPos.set(taker.pos.x + (dx / dist) * 0.5, 0.20, taker.pos.z + (dz / dist) * 0.5);
-        this.ballVel.set(dx / flightTime, clamp(vy, 7.2, 12.8), dz / flightTime);
+        this.ballVel.set(dx / flightTime, clamp(vy, 7.0, 13.6), dz / flightTime);
       }
 
       // Seleciona o companheiro mais próximo do ponto alvo para atacar a bola
@@ -2183,7 +2723,7 @@
       mates.sort((a, b) => Math.hypot(a.pos.x - destX, a.pos.z - destZ) - Math.hypot(b.pos.x - destX, b.pos.z - destZ));
       if (mates[0]) {
         this.passAssist = { target: mates[0], timer: 2.2, lead: false };
-        if (team === 'home' && !this.opts.demoMode) this.activePlayer = mates[0];
+        if (team === this.humanSide && !this.opts.demoMode) this.activePlayer = mates[0];
       }
 
       taker.facing = Math.atan2(dx, dz);
@@ -2203,6 +2743,28 @@
       this.shotCurveMode = false;
       if (!sp) return;
 
+      if (sp.kind === 'corner') {
+        this.executeCornerTactic(useCurve ? 2 : 3, power);
+        return;
+      }
+      if (sp.kind === 'throwin') {
+        const taker = sp.takers[sp.activeTakerIdx];
+        const dir = this.getSetPieceAimVec();
+        const minDist = power > 0.65 ? 5.0 : 1.2;
+        const target = this.findBestPassTarget(taker, dir, minDist) || this.findBestPassTarget(taker, dir, 1.2) || sp.throwinOption;
+        const wasFieldThrowIn = this.isField;
+        const spotCopy = sp.spot.clone();
+        this.finishSetPiece();
+        this.executePass(taker, target, wasFieldThrowIn, false, !wasFieldThrowIn, power);
+        this.ballPos.set(spotCopy.x, wasFieldThrowIn ? 1.60 : 0.16, clamp(spotCopy.z, -this.B.halfWidth + 0.15, this.B.halfWidth - 0.15));
+        if (wasFieldThrowIn) {
+          taker.animId = 'arremesso_lateral';
+          taker.animTime = 0;
+          taker.actionLock = 0.58;
+        }
+        return;
+      }
+
       const taker = sp.takers[sp.activeTakerIdx];
       const hasWall = sp.hasWall;
       const aimAngle = sp.aimAngle;
@@ -2218,6 +2780,14 @@
     finishSetPiece() {
       this.setPiece = null;
       this.phase = 'playing';
+      this.shotCharging = false;
+      this.shotCharge = 0;
+      this.passCharging = false;
+      this.passCharge = 0;
+      this.lobCharging = false;
+      this.lobCharge = 0;
+      this.throughCharging = false;
+      this.throughCharge = 0;
       if (this.aimArrow) this.aimArrow.visible = false;
     }
 
@@ -2250,7 +2820,7 @@
         }
       } else {
         // Mira direta usando o ângulo contínuo da seta 3D de bola parada (todos os ângulos intermediários!)
-        if (taker.side !== 'home' || this.opts.demoMode) {
+        if (taker.side !== this.humanSide || this.opts.demoMode) {
           const aimZ = (Math.random() - 0.5) * this.B.goalHalfWidth * 1.6;
           const gx = targetGoalX - taker.pos.x;
           const gz = aimZ - taker.pos.z;
@@ -2272,6 +2842,15 @@
       taker.animTime = 0;
       taker.actionLock = 0.45;
       this.sfx('playKick', 1.25);
+
+      // Se havia jogadores aguardando na borda da grande área (pênalti), eles invadem a área imediatamente para o rebote!
+      this.players.forEach((pl) => {
+        if (pl.setPieceRole === 'penalty_wait') {
+          pl.setPieceRole = null;
+          pl.vel.x = attackDir * 5.2;
+          pl.facing = Math.atan2(targetGoalX - pl.pos.x, -pl.pos.z);
+        }
+      });
     }
 
     // ===== PASSES & CHUTES =====
@@ -2287,7 +2866,7 @@
       this.lastActionWasShot = false;
       this.passAssist = target ? { target: target, timer: 2.0, lead: !!isThroughGround } : null;
       this.lastTouchTeam = passer.side;
-      this.lastPassFromHuman = (passer.side === 'home' && !this.opts.demoMode);
+      this.lastPassFromHuman = (passer.side === this.humanSide && !this.opts.demoMode);
       this.stats.passes[passer.side]++;
 
       const attackDir = passer.side === 'home' ? 1 : -1;
@@ -2351,7 +2930,7 @@
         this.sfx('playPass', isThroughGround ? 0.95 : pwr);
       }
 
-      if (isOneTwo && target && passer.side === 'home') {
+      if (isOneTwo && target && passer.side === this.humanSide) {
         this.oneTwoTarget = passer;
         this.oneTwoTimer = 3.5;
         // Usuário CONTINUA controlando quem tocou (passer) para se desmarcar!
@@ -2365,7 +2944,7 @@
         };
         this.activePlayer = passer;
         this.banner('TABELINHA — SE DESMARQUE!', 'info');
-      } else if (target && passer.side === 'home' && !this.opts.demoMode) {
+      } else if (target && passer.side === this.humanSide && !this.opts.demoMode) {
         this.activePlayer = target;
       }
     }
@@ -2384,7 +2963,7 @@
       this.stats.shots[shooter.side]++;
 
       let dx, dz;
-      if (shooter.side === 'home' && !this.opts.demoMode && !specialType) {
+      if (shooter.side === this.humanSide && !this.opts.demoMode && !specialType) {
         // Chute humano vai EXATAMENTE na direção em que o jogador está mirando (podendo sair para tiro de meta!)
         const aim = this.getInputDir();
         const len = Math.max(0.05, Math.hypot(aim.x, aim.z));
@@ -2392,7 +2971,7 @@
         dz = aim.z / len;
       } else {
         const targetGoalX = shooter.side === 'home' ? this.B.halfLength : -this.B.halfLength;
-        const aimDir = shooter.side === 'home' && !this.opts.demoMode
+        const aimDir = shooter.side === this.humanSide && !this.opts.demoMode
           ? this.getInputDir()
           : { x: targetGoalX - shooter.pos.x, z: (Math.random() - 0.5) * 2.4, active: true };
         const aimZ = clamp(aimDir.z * (this.B.goalHalfWidth * 0.92), -this.B.goalHalfWidth * 0.92, this.B.goalHalfWidth * 0.92);
@@ -2477,7 +3056,7 @@
       const sp = this.setPiece;
       if (!sp) return;
 
-      const isFetchKind = (sp.kind === 'throwin' || sp.kind === 'corner');
+      const isFetchKind = (sp.kind === 'throwin' || sp.kind === 'corner' || sp.kind === 'goalkick');
       // Em bolas paradas normais (ou quando o lateral/escanteio já foi posicionado), mantém a bola no ponto da cobrança
       if (!isFetchKind || sp.fetchStage === 'done' || sp.fetchStage === 'place') {
         this.ballPos.set(sp.spot.x, 0.13, sp.spot.z);
@@ -2691,8 +3270,8 @@
                 p.vel.set(0, 0, 0);
                 p.pos.copy(p.setPieceTarget);
                 p.facing = sp.aimAngle;
-                if (sp.kind === 'corner' || !this.isField) {
-                  // Escanteio ou lateral no Futsal: abaixa rapidamente para colocar a bola na marca/linha!
+                if (sp.kind === 'corner' || (sp.kind === 'throwin' && !this.isField) || (sp.kind === 'goalkick' && this.isField)) {
+                  // Escanteio, lateral no Futsal ou tiro de meta no Campo: abaixa rapidamente para colocar a bola na marca/linha!
                   sp.fetchStage = 'place';
                   sp.fetchTimer = 0.44;
                   p.animId = 'pegar_bola_chao';
@@ -2716,8 +3295,8 @@
             }
           }
 
-          // Na cobrança de falta, às vezes o cobrador se abaixa (pegar_bola_chao) para reposicionar a bola no ponto!
-          if (sp.kind === 'foul' && p === primaryTaker && sp.foulAdjustBall && !sp.foulAdjustDone) {
+          // Na cobrança de falta ou impedimento, às vezes o cobrador se abaixa (pegar_bola_chao) para posicionar a bola!
+          if ((sp.kind === 'foul' || sp.kind === 'offside') && p === primaryTaker && sp.foulAdjustBall && !sp.foulAdjustDone) {
             const dSpot = p.pos.distanceTo(p.setPieceTarget);
             if (dSpot <= 0.35) {
               sp.foulAdjustTimer -= dt;
@@ -2755,14 +3334,19 @@
           }
         });
 
-        const foulReady = !(sp.kind === 'foul' && sp.foulAdjustBall && !sp.foulAdjustDone && sp.setupTimer > -1.2);
+        const foulReady = !((sp.kind === 'foul' || sp.kind === 'offside') && sp.foulAdjustBall && !sp.foulAdjustDone && sp.setupTimer > -1.2);
+        const offsideArrived = sp.kind !== 'offside' || !primaryTaker || primaryTaker.pos.distanceTo(primaryTaker.setPieceTarget) < 0.55 || sp.setupTimer <= -2.2;
         const readyToStart = isFetchKind
           ? (sp.fetchStage === 'done')
-          : (sp.setupTimer <= 0 && foulReady);
+          : (sp.setupTimer <= 0 && foulReady && offsideArrived);
 
         if (readyToStart) {
+          if (sp.kind === 'goalkick') {
+            this.completeGoalKickSetup(sp);
+            return;
+          }
           this.phase = 'setpiece_ready';
-          if (sp.team === 'home' && !this.opts.demoMode) {
+          if (sp.team === this.humanSide && !this.opts.demoMode) {
             if (sp.kind === 'throwin') {
               this.banner(
                 this.isField
@@ -2770,6 +3354,8 @@
                   : 'LATERAL (COM O PÉ): S Toque • A Alto • D Forte • Setas Mirar',
                 'info'
               );
+            } else if (sp.kind === 'offside') {
+              this.banner('IMPEDIMENTO — COBRANÇA: S Tocar • A Lançar Alto • E+A Profundidade', 'info');
             } else {
               const label = sp.kind === 'corner' ? 'ESCANTEIO'
                 : sp.kind === 'penalty' ? 'PÊNALTI'
@@ -2823,7 +3409,7 @@
       });
 
       const taker = sp.takers[sp.activeTakerIdx];
-      if (sp.team === 'home' && !this.opts.demoMode) {
+      if (sp.team === this.humanSide && !this.opts.demoMode) {
         this.activePlayer = taker;
         const raw = this.getRawInputVec();
         if (raw.active) {
@@ -2836,7 +3422,16 @@
         }
         taker.facing = sp.aimAngle;
         if (this.shotCharging) {
-          this.shotCharge = Math.min(1.0, this.shotCharge + dt * 1.1);
+          this.shotCharge = Math.min(1.0, this.shotCharge + dt * 1.15);
+        }
+        if (this.passCharging) {
+          this.passCharge = Math.min(1.0, this.passCharge + dt * 1.25);
+        }
+        if (this.lobCharging) {
+          this.lobCharge = Math.min(1.0, this.lobCharge + dt * 1.20);
+        }
+        if (this.throughCharging) {
+          this.throughCharge = Math.min(1.0, this.throughCharge + dt * 1.25);
         }
         if (this.aimArrow) {
           this.aimArrow.visible = true;
@@ -2871,6 +3466,14 @@
               taker.animTime = 0;
               taker.actionLock = 0.58;
             }
+            return;
+          }
+          if (sp.kind === 'offside') {
+            // CPU na cobrança de impedimento: sempre toca curto ou lança longo para um companheiro!
+            const mate = this.findBestPassTarget(taker, { x: Math.sin(sp.aimAngle), z: Math.cos(sp.aimAngle) }, 1.2);
+            const isLob = Math.random() < 0.52;
+            this.finishSetPiece();
+            this.executePass(taker, mate, isLob, false, false, isLob ? 0.68 : 0.50);
             return;
           }
           const r = Math.random();
@@ -2908,7 +3511,7 @@
             p.stealImmunity = 0.65;
             this.stats.tackles[p.side]++;
             this.sfx('playTackleSuccess');
-            if (p.side === 'home' && !this.opts.demoMode) this.activePlayer = p;
+            if (p.side === this.humanSide && !this.opts.demoMode) this.activePlayer = p;
           }
         }
       }
@@ -2959,7 +3562,8 @@
       }
 
       const isHuman = !this.opts.demoMode && p === this.activePlayer;
-      const fatigueRate = clamp(1.32 - ((p.data.stamina || 78) / 100) * 0.55, 0.72, 1.15);
+      const resVal = p.data.resistencia !== undefined ? p.data.resistencia : 80;
+      const fatigueRate = clamp(1.32 - (resVal / 100) * 0.58, 0.68, 1.15);
       // Redução real de velocidade quando a stamina ou o teto de energia (fadiga acumulada) caem!
       const capFactor = p.maxStamina >= 55 ? 1.0 : (0.78 + ((p.maxStamina - 18) / 37) * 0.22);
       const curFactor = p.stamina >= 35 ? 1.0 : (0.82 + (p.stamina / 35) * 0.18);
@@ -2968,7 +3572,7 @@
 
       if (isHuman) {
         // Na saída de bola, o cobrador aguarda o toque obrigatório sem sair andando da marca central
-        if (this.kickoffWaiting && this.kickoffSide === 'home' && this.ballOwner === p) {
+        if (this.kickoffWaiting && this.kickoffSide === this.humanSide && this.ballOwner === p) {
           p.vel.set(0, 0, 0);
           const dir = this.getInputDir();
           if (dir.active) p.facing = Math.atan2(dir.x, dir.z);
@@ -2983,11 +3587,11 @@
         const jockey = !!this.keys.KeyQ && this.ballOwner !== p;
 
         if (superSprinting) {
-          p.stamina = Math.max(0, p.stamina - 58 * dt);
-          p.maxStamina = Math.max(18, p.maxStamina - 9.5 * fatigueRate * dt);
+          p.stamina = Math.max(0, p.stamina - 11.6 * dt);
+          p.maxStamina = Math.max(18, p.maxStamina - 1.9 * fatigueRate * dt);
         } else if (sprinting) {
-          p.stamina = Math.max(0, p.stamina - 24 * dt);
-          p.maxStamina = Math.max(18, p.maxStamina - 4.2 * fatigueRate * dt);
+          p.stamina = Math.max(0, p.stamina - 4.8 * dt);
+          p.maxStamina = Math.max(18, p.maxStamina - 0.84 * fatigueRate * dt);
         } else {
           p.stamina = Math.min(p.maxStamina, p.stamina + 16 * dt);
         }
@@ -3032,14 +3636,17 @@
         if (this.lobCharging) {
           this.lobCharge = Math.min(1.0, this.lobCharge + dt * 1.25);
         }
+        if (this.throughCharging) {
+          this.throughCharge = Math.min(1.0, this.throughCharge + dt * 1.25);
+        }
       } else {
         this.updateAI(p, dt, baseSpeed);
         // IA também consome stamina e acumula fadiga ao correr em alta velocidade!
         if (!p.isGK) {
           const aiSpd = Math.hypot(p.vel.x, p.vel.z);
           if (aiSpd > baseSpeed * 0.78) {
-            p.stamina = Math.max(0, p.stamina - 15 * dt);
-            p.maxStamina = Math.max(18, p.maxStamina - 2.8 * fatigueRate * dt);
+            p.stamina = Math.max(0, p.stamina - 3.0 * dt);
+            p.maxStamina = Math.max(18, p.maxStamina - 0.56 * fatigueRate * dt);
           } else {
             p.stamina = Math.min(p.maxStamina, p.stamina + 13 * dt);
           }
@@ -3105,7 +3712,7 @@
           if (this.ballOwner === p && p.gkHoldingHands) {
             p.animId = spd > 0.55 ? 'gk_andando_bola_mao' : 'gk_segurando_bola';
           } else {
-            p.animId = spd > 1.2 ? 'andando' : 'gk_idle';
+            p.animId = spd > 4.6 ? 'correndo' : spd > 1.2 ? 'andando' : 'gk_idle';
           }
         } else if (this.ballOwner === p) {
           if (spd > 5.4) p.animId = 'conduzindo_correndo';
@@ -3131,6 +3738,24 @@
 
       // Goleiro IA
       if (p.isGK) {
+        // Se foi acionado pelo botão Q para sair na bola dentro da área, corre para cima e se joga com os braços!
+        if (p.gkRushTimer > 0 && (!this.ballOwner || this.ballOwner.side !== p.side)) {
+          p.gkRushTimer -= dt;
+          const dx = this.ballPos.x - p.pos.x;
+          const dz = this.ballPos.z - p.pos.z;
+          const d = Math.hypot(dx, dz);
+          if (d < 2.10 && p.actionLock <= 0) {
+            this.executeGKDiveGrab(p);
+            return;
+          }
+          const rushSpd = 7.6;
+          p.vel.x = THREE.MathUtils.lerp(p.vel.x, (dx / Math.max(0.1, d)) * rushSpd, 0.25);
+          p.vel.z = THREE.MathUtils.lerp(p.vel.z, (dz / Math.max(0.1, d)) * rushSpd, 0.25);
+          p.facing = Math.atan2(dx, dz);
+          return;
+        }
+        p.gkRushTimer = 0;
+
         const targetX = ownGoalX + attackDir * 1.15;
         const targetZ = clamp(this.ballPos.z * 0.68, -this.B.goalHalfWidth + 0.35, this.B.goalHalfWidth - 0.35);
         p.vel.x = clamp((targetX - p.pos.x) * 5.0, -5.5, 5.5);
@@ -3283,10 +3908,49 @@
         return;
       }
 
-      // IA sem a bola: persegue mantendo espaçamento e SÓ tenta roubar acionando comandos explícitos (Q, A ou raramente D)
+      // IA sem a bola: pressão de marcação depende do perfil do time, momento de jogo, característica individual e modo (Campo vs Futsal)!
       const teamLine = this.players.filter((x) => x.side === p.side && !x.isGK);
       teamLine.sort((a, b) => a.pos.distanceTo(this.ballPos) - b.pos.distanceTo(this.ballPos));
-      const isChaser = teamLine[0] === p && (!this.ballOwner || this.ballOwner.side !== p.side);
+      const oppHasBall = !!(this.ballOwner && this.ballOwner.side !== p.side);
+      const carrierSpd = oppHasBall ? Math.hypot(this.ballOwner.vel.x, this.ballOwner.vel.z) : 0;
+      const isDefProfile = (p.data.defending || 72) >= 76
+        || ['CB', 'FB', 'CDM'].includes(p.roleType)
+        || ['FIX', 'ZAG', 'LAT-E', 'LAT-D', 'VOL'].includes(p.data.position);
+
+      // 1) Perfil do time (ofensivo pressiona mais alto; defensivo espera mais posicional no próprio campo)
+      const teamStyle = (this.playStyles && this.playStyles[p.side]) || 'equilibrado';
+      const inOwnHalf = (this.ballPos.x * attackDir) < 0;
+      const styleFactor = teamStyle === 'ofensivo' ? 1.12
+        : teamStyle === 'defensivo' ? (inOwnHalf ? 1.04 : 0.84)
+        : 0.98;
+
+      // 2) Momento do jogo (início de 1º/2º tempo mais cadenciado; perdendo no fim do 2º tempo aperta mais!)
+      const halfTotal = Math.max(30, this.opts.halfMinutes * 60);
+      const halfProgress = clamp(1 - this.timeRemaining / halfTotal, 0, 1);
+      const oppSide = p.side === 'home' ? 'away' : 'home';
+      const isLosing = this.score[p.side] < this.score[oppSide];
+      const isWinning = this.score[p.side] > this.score[oppSide];
+      let momentFactor = 1.0;
+      if (halfProgress < 0.25) {
+        momentFactor = 0.88; // Início de 1º ou 2º tempo: marcação mais posicional / estudo
+      } else if (this.half === 2 && halfProgress > 0.60 && isLosing) {
+        momentFactor = 1.14; // Reta final perdendo: abafa!
+      } else if (this.half === 2 && isWinning) {
+        momentFactor = 0.92; // Administrando placar: mais posicional
+      }
+
+      // 3) Característica individual do defensor próximo
+      const indivFactor = 0.92 + ((p.data.defending || 75) / 100) * 0.14 + ((p.data.acceleration || 75) / 100) * 0.08;
+      const pressIntensity = clamp(styleFactor * momentFactor * indivFactor, 0.78, 1.24);
+
+      const distToBall = p.pos.distanceTo(this.ballPos);
+      // No Futsal (quadra menor), marcação é bem mais posicional e arcade (só 1 marcador, raio curto, sem correria exagerada!)
+      const pressRadius = this.isField ? (14.5 * styleFactor) : 6.2;
+      const allowSecondPresser = this.isField && pressIntensity > 1.06;
+      const isDefPresser = oppHasBall && carrierSpd > 0.55 && isDefProfile
+        && distToBall < pressRadius
+        && (teamLine[0] === p || (allowSecondPresser && teamLine[1] === p));
+      const isChaser = (teamLine[0] === p && (!this.ballOwner || this.ballOwner.side !== p.side)) || isDefPresser;
 
       let tx, tz;
       if (isChaser) {
@@ -3328,9 +3992,27 @@
       // Mantém leve distância de contenção (1.15m) se adversário tem a bola para não grudar e truncar!
       const stopDist = (isChaser && this.ballOwner && this.ballOwner.side !== p.side) ? 1.15 : 0.35;
       if (d > stopDist) {
-        const spd = baseSpeed * (isChaser ? 0.94 : 0.78) * diffMult;
-        p.vel.x = THREE.MathUtils.lerp(p.vel.x, (dx / d) * spd, 0.14);
-        p.vel.z = THREE.MathUtils.lerp(p.vel.z, (dz / d) * spd, 0.14);
+        const hasStamina = p.stamina > 12;
+        let speedMult;
+        if (this.isField) {
+          // Campo 11x11: defensores próximos correm com intensidade escalada pelo perfil + momento + atributo
+          speedMult = isDefPresser
+            ? (hasStamina ? clamp(1.16 * pressIntensity, 1.02, 1.38) : 0.98)
+            : isChaser
+              ? (hasStamina && oppHasBall ? clamp(1.06 * pressIntensity, 0.94, 1.24) : 0.96)
+              : 0.84;
+        } else {
+          // Futsal / Quadras: mais posicional e arcade, sem correria exagerada na marcação!
+          speedMult = isDefPresser
+            ? (hasStamina ? clamp(0.98 * pressIntensity, 0.90, 1.12) : 0.88)
+            : isChaser
+              ? (hasStamina && oppHasBall ? clamp(0.94 * pressIntensity, 0.86, 1.06) : 0.88)
+              : 0.78;
+        }
+        const spd = baseSpeed * speedMult * diffMult;
+        const accelLerp = (isDefPresser && this.isField) ? 0.18 : 0.13;
+        p.vel.x = THREE.MathUtils.lerp(p.vel.x, (dx / d) * spd, accelLerp);
+        p.vel.z = THREE.MathUtils.lerp(p.vel.z, (dz / d) * spd, accelLerp);
         p.facing = Math.atan2(dx, dz);
       } else {
         p.vel.multiplyScalar(0.80);
@@ -3419,19 +4101,50 @@
 
         this.checkGoalsAndBounds();
 
-        // Verifica finalização acrobática (Voleio / Bicicleta) na assistência aérea E+A!
+        // Assistência aérea E+A: troca a seleção para o jogador mais próximo quando a bola chega perto do destino
+        // e finaliza de BICICLETA (se o jogador estiver à frente da bola) ou VOLEIO (se estiver atrás da bola)!
         if (this.aerialAssist && !this.ballOwner && this.phase === 'playing') {
-          this.aerialAssist.timer -= dt;
-          const t = this.aerialAssist.target;
-          const dXZ = Math.hypot(t.pos.x - this.ballPos.x, t.pos.z - this.ballPos.z);
-          if (dXZ < 1.80 && this.ballPos.y > 0.45 && this.ballPos.y < 2.65 && this.ballLockTimer <= 0) {
-            const isBicycle = Math.random() < 0.45;
-            this.aerialAssist = null;
-            this.activePlayer = t;
-            this.executeShot(t, 0.88, isBicycle ? 'bicicleta' : 'voleio', false);
-            return;
+          const aa = this.aerialAssist;
+          aa.elapsed += dt;
+          aa.timer -= dt;
+
+          // Quando a bola estiver chegando perto do destino final, passa o controle para o companheiro mais próximo da bola
+          const distToDest = Math.hypot(aa.dest.x - this.ballPos.x, aa.dest.z - this.ballPos.z);
+          const arrivingThreshold = this.isField ? 5.8 : 3.4;
+          const isArriving = (aa.elapsed >= aa.flightTime * 0.62) || (distToDest < arrivingThreshold && this.ballVel.y <= 1.2);
+          if (!aa.switched && isArriving) {
+            aa.switched = true;
+            const mates = this.players.filter((m) => m.side === aa.side && !m.isGK && m !== aa.passer);
+            if (mates.length) {
+              mates.sort((a, b) => Math.hypot(a.pos.x - this.ballPos.x, a.pos.z - this.ballPos.z) - Math.hypot(b.pos.x - this.ballPos.x, b.pos.z - this.ballPos.z));
+              aa.target = mates[0];
+              if (aa.side === this.humanSide && !this.opts.demoMode) {
+                this.activePlayer = mates[0];
+              }
+            }
           }
-          if (this.aerialAssist.timer <= 0) this.aerialAssist = null;
+
+          if (aa.elapsed > 0.28 && this.ballLockTimer <= 0 && this.ballPos.y > 0.45 && this.ballPos.y < 2.65) {
+            // Verifica o jogador controlado (ou o alvo) e demais companheiros próximos da bola no ar
+            const candidates = this.players.filter((m) => m.side === aa.side && !m.isGK && m !== aa.passer && m.stunTimer <= 0);
+            candidates.sort((a, b) => Math.hypot(a.pos.x - this.ballPos.x, a.pos.z - this.ballPos.z) - Math.hypot(b.pos.x - this.ballPos.x, b.pos.z - this.ballPos.z));
+            const receiver = candidates[0];
+            if (receiver) {
+              const dXZ = Math.hypot(receiver.pos.x - this.ballPos.x, receiver.pos.z - this.ballPos.z);
+              if (dXZ < 1.85) {
+                const attackDir = receiver.side === 'home' ? 1 : -1;
+                // À frente da bola (no sentido do ataque) = BICICLETA; atrás da bola = VOLEIO!
+                const isAheadOfBall = (receiver.pos.x - this.ballPos.x) * attackDir > 0.08;
+                this.aerialAssist = null;
+                if (receiver.side === this.humanSide && !this.opts.demoMode) {
+                  this.activePlayer = receiver;
+                }
+                this.executeShot(receiver, 0.88, isAheadOfBall ? 'bicicleta' : 'voleio', false);
+                return;
+              }
+            }
+          }
+          if (aa.timer <= 0) this.aerialAssist = null;
         }
 
         // Correção suave de trajetória em passes assistidos para chegar perfeitamente no pé do receptor!
@@ -3470,8 +4183,8 @@
               if (p.isGK && isBackpassFromOwnTeam) {
                 this.pendingOffside = null;
                 this.lastActionWasShot = false;
-                const queued = (p.side === 'home' && this.gkBackpassQueue) ? this.gkBackpassQueue : null;
-                if (p.side === 'home') this.gkBackpassQueue = null;
+                const queued = (p.side === this.humanSide && this.gkBackpassQueue) ? this.gkBackpassQueue : null;
+                if (p.side === this.humanSide) this.gkBackpassQueue = null;
 
                 if (isHighBall || wasChestBackpass) {
                   // Bola alta recuada/cruzada: cabeceia para frente ou mata no peito!
@@ -3495,7 +4208,7 @@
                   p.animTime = 0;
                   p.actionLock = 0.52;
                   this.banner('DOMÍNIO NO PEITO — JOGA COM OS PÉS!', 'info');
-                  if (p.side === 'home' && !this.opts.demoMode) this.activePlayer = p;
+                  if (p.side === this.humanSide && !this.opts.demoMode) this.activePlayer = p;
                   break;
                 } else {
                   // Bola rasteira recuada: se apertou A (cruzar) ou D (chutar) no caminho, chuta de primeira para frente!
@@ -3519,7 +4232,7 @@
                       FIBA.sound.playStepReception(this.isField);
                     }
                   }
-                  if (p.side === 'home' && !this.opts.demoMode) this.activePlayer = p;
+                  if (p.side === this.humanSide && !this.opts.demoMode) this.activePlayer = p;
                   break;
                 }
               }
@@ -3543,7 +4256,7 @@
                 this.sfx('playWhistle', true);
                 this.banner('IMPEDIMENTO!', 'foul');
                 const defSide = off.offendingSide === 'home' ? 'away' : 'home';
-                this.startSetPiece('foul', defSide, off.spot);
+                this.startSetPiece('offside', defSide, off.spot);
                 break;
               }
               this.pendingOffside = null;
@@ -3564,7 +4277,7 @@
                 }
               }
               const keepRunnerControl = this.autoReturnPass && this.autoReturnPass.receiver === p;
-              if (p.side === 'home' && !this.opts.demoMode && !keepRunnerControl) {
+              if (p.side === this.humanSide && !this.opts.demoMode && !keepRunnerControl) {
                 this.activePlayer = p;
               }
               break;
@@ -3654,27 +4367,20 @@
         this.banner('ESCANTEIO — JOGADA ENSAIADA!', 'info');
         this.startSetPiece('corner', restartTeam, cornerSpot);
       } else {
-        // Tiro de meta com o goleiro segurando a bola com as mãos!
+        // Tiro de meta / Reposição do goleiro: bola rebate na placa, goleiro busca (ou jogador próximo devolve) e posiciona!
         const gkSide = edge === 'end_right' ? 'away' : 'home';
-        const gk = this.players.find((p) => p.side === gkSide && p.isGK) || this.players.find((p) => p.side === gkSide);
-        if (gk) {
-          gk.pos.set((gkSide === 'home' ? -1 : 1) * (B.halfLength - 1.5), 0, 0);
-          gk.facing = gkSide === 'home' ? Math.PI / 2 : -Math.PI / 2;
-          gk.gkHoldingHands = true;
-          gk.actionLock = gkSide === 'home' ? 0.15 : 0.75;
-          this.ballPos.set(gk.pos.x, 1.05, 0);
-          this.ballVel.set(0, 0, 0);
-          this.ballSpin = 0;
-          this.passAssist = null;
-          this.ballOwner = gk;
-          this.ballLockTimer = 0.3;
-          if (gkSide === 'home' && !this.opts.demoMode) {
-            this.activePlayer = gk;
-            this.banner('TIRO DE META: S Toca • A Alto • E+A Rasteiro • D Chutão • E+W No Pé', 'info');
-          } else {
-            this.banner('TIRO DE META', 'info');
-          }
+        const gkSpot = new THREE.Vector3(
+          (gkSide === 'home' ? -1 : 1) * (this.isField ? (B.halfLength - 4.2) : (B.halfLength - 1.8)),
+          0,
+          0
+        );
+        this.sfx('playWhistle', false);
+        if (this.lastActionWasShot || Math.abs(this.ballPos.z) < B.goalHalfWidth + 2.5) {
+          this.sfx('playSupportersNormal');
         }
+        this.lastActionWasShot = false;
+        this.banner(this.isField ? 'TIRO DE META' : 'REPOSIÇÃO DO GOLEIRO', 'info');
+        this.startSetPiece('goalkick', gkSide, gkSpot);
       }
     }
 
@@ -3716,7 +4422,15 @@
             p.animId = 'gk_levantando_chao';
             p.vel.multiplyScalar(0.35);
           } else {
-            const r = Math.random();
+            if (sp.kind === 'offside') {
+            // CPU na cobrança de impedimento: sempre toca curto ou lança longo para um companheiro!
+            const mate = this.findBestPassTarget(taker, { x: Math.sin(sp.aimAngle), z: Math.cos(sp.aimAngle) }, 1.2);
+            const isLob = Math.random() < 0.52;
+            this.finishSetPiece();
+            this.executePass(taker, mate, isLob, false, false, isLob ? 0.68 : 0.50);
+            return;
+          }
+          const r = Math.random();
             if (r < 0.32) {
               p.goalReaction = 'kneel';
               p.animId = 'reacao_gol_ajoelhado';
@@ -3803,7 +4517,7 @@
         this.goalReturnState = null;
         this.resetPositions(ks);
         this.phase = 'playing';
-        if (ks === 'home') {
+        if (ks === this.humanSide) {
           this.sfx('playWhistle', false);
           this.banner('SAÍDA DE BOLA!', 'info');
         }
@@ -3912,21 +4626,18 @@
             if (this.timeRemaining <= 0) {
               this.timeRemaining = 0;
               if (this.half === 1) {
-                this.half = 2;
-                this.fouls.home = 0;
-                this.fouls.away = 0;
-                this.timeRemaining = this.opts.halfMinutes * 60;
-                // Intervalo: jogadores recarregam uma parte da stamina do turbo para o 2º tempo!
-                this.players.forEach((pl) => {
-                  pl.maxStamina = Math.min(100, (pl.maxStamina !== undefined ? pl.maxStamina : 100) + 28);
-                  pl.stamina = pl.maxStamina;
-                });
-                this.phase = 'countdown';
-                this.phaseTimer = 2.4;
-                this.lastCountdownNum = 4;
-                this.resetPositions('away');
+                // Toca o apito (referee_whistle.wav), exibe o aviso de FIM DO 1º TEMPO e após 1.65s abre o menu de intervalo!
+                this.halftimePending = {
+                  homeScore: this.score.home,
+                  awayScore: this.score.away,
+                  stats: this.stats,
+                  fouls: { home: this.fouls.home, away: this.fouls.away }
+                };
+                this.ballOwner = null;
+                this.phase = 'halftime_outro';
+                this.phaseTimer = 1.65;
                 this.sfx('playWhistle', true);
-                this.banner('2º TEMPO — STAMINA PARCIALMENTE RECARREGADA!', 'info');
+                this.banner('FIM DO 1º TEMPO!', 'goal');
               } else {
                 this.phase = 'ended';
                 this.sfx('playBuzzer');
@@ -3943,8 +4654,45 @@
             }
           }
 
+          if (this.ballOwner) {
+            this.stats.possessionTime[this.ballOwner.side] += dt;
+          }
+          this.updateAICoach(dt, false);
           this.players.forEach((p) => this.updatePlayerMovement(p, dt));
           this.updateBall(dt);
+        } else if (this.phase === 'halftime_outro') {
+          this.phaseTimer -= dt;
+          // Jogadores desaceleram naturalmente após o apito do fim do 1º tempo
+          this.players.forEach((p) => {
+            p.vel.multiplyScalar(Math.pow(0.25, dt));
+            p.pos.addScaledVector(p.vel, dt);
+            this.clampPlayerToCourt(p);
+            const s = Math.hypot(p.vel.x, p.vel.z);
+            p.animId = p.isGK ? (s > 0.6 ? 'andando' : 'gk_idle') : (s > 0.5 ? 'andando' : 'idle');
+          });
+          if (this.phaseTimer <= 0) {
+            const htData = this.halftimePending;
+            this.halftimePending = null;
+            this.half = 2;
+            this.fouls.home = 0;
+            this.fouls.away = 0;
+            this.timeRemaining = this.opts.halfMinutes * 60;
+            // Intervalo: jogadores recarregam uma parte da stamina do turbo para o 2º tempo!
+            this.players.forEach((pl) => {
+              pl.maxStamina = Math.min(100, (pl.maxStamina !== undefined ? pl.maxStamina : 100) + 28);
+              pl.stamina = pl.maxStamina;
+            });
+            this.phase = 'countdown';
+            this.phaseTimer = 2.4;
+            this.lastCountdownNum = 4;
+            this.resetPositions('away');
+            this.inHalfTimeBreak = true;
+            this.updateAICoach(0, true);
+            if (this.opts.onHalfTime && htData) {
+              this.paused = true;
+              this.opts.onHalfTime(htData);
+            }
+          }
         } else if (this.phase === 'goal') {
           this.phaseTimer -= dt;
           // Durante a comemoração, jogadores que sofreram o gol reagem e desaceleram naturalmente (sem travar!)
@@ -4039,7 +4787,9 @@
             lobCharging: this.lobCharging,
             lobCharge: this.lobCharge,
             lobSpecialMode: this.lobSpecialMode,
-            setPieceActive: this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === 'home',
+            throughCharging: this.throughCharging,
+            throughCharge: this.throughCharge,
+            setPieceActive: this.phase === 'setpiece_ready' && this.setPiece && this.setPiece.team === this.humanSide,
             setPieceKind: this.setPiece ? this.setPiece.kind : null,
             goalSplash: (this.phase === 'goal' || this.phase === 'goal_return') && this.goalReturnState
               ? { title: this.goalReturnState.title }

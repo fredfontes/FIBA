@@ -3,7 +3,7 @@
 
   const FIBA = (global.FIBA = global.FIBA || {});
   const SAVE_KEY = 'fiba_pwa_save_v2';
-  const CLUBS_STORAGE_KEY = 'fiba_studio_clubs_v7';
+  const CLUBS_STORAGE_KEY = 'fiba_studio_clubs_v8';
 
   const DEFAULT_SETTINGS = {
     musicOn: true,
@@ -28,6 +28,7 @@
   };
 
   const DEFAULT_SAVE = {
+    hasVisited: false,
     settings: Object.assign({}, DEFAULT_SETTINGS),
     quickMatch: Object.assign({}, DEFAULT_QUICK),
     career: {

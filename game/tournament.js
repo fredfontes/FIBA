@@ -5,7 +5,7 @@
 
   // Cria novo Campeonato Oficial FIBA:
   // 4 Grupos de 5 clubes (A, B, C, D) -> 4 rodadas -> Top 2 de cada grupo -> Quartas -> Semifinais -> Grande Final
-  FIBA.createTournament = function (clubs, userClubId, halfMinutes) {
+  FIBA.createTournament = function (clubs, userClubId, halfMinutes, mode) {
     const groups = { A: [], B: [], C: [], D: [] };
     clubs.forEach((c) => {
       if (groups[c.group]) {
@@ -50,6 +50,7 @@
       userClubId: userClub.id,
       userGroup: userClub.group,
       halfMinutes: halfMinutes || 2,
+      mode: mode === 'quadra' ? 'quadra' : 'campo', // 'campo' (11x11) | 'quadra' (5x5)
       phase: 'groups', // 'groups' | 'qf' | 'sf' | 'final' | 'finished'
       groupRound: 0,   // 0..4
       groups: groups,
@@ -148,6 +149,29 @@
       }
     }
     return null;
+  };
+
+  // Retorna as próximas partidas agendadas do usuário após a partida atual (para exibição na tela do Campeonato)
+  FIBA.getUpcomingUserMatches = function (tourney) {
+    if (!tourney || tourney.phase !== 'groups' || tourney.userEliminated) return [];
+    const list = [];
+    const rounds = tourney.schedule[tourney.userGroup] || [];
+    let skippedCurrent = false;
+    for (let r = tourney.groupRound; r < rounds.length; r++) {
+      const m = rounds[r].find((x) => !x.played && (x.home === tourney.userClubId || x.away === tourney.userClubId));
+      if (!m) continue;
+      if (!skippedCurrent) {
+        skippedCurrent = true;
+        continue;
+      }
+      list.push({
+        round: r + 1,
+        homeId: m.home,
+        awayId: m.away,
+        userIsHome: m.home === tourney.userClubId
+      });
+    }
+    return list;
   };
 
   FIBA.simulateCurrentGroupRound = function (tourney, clubs, userResult) {

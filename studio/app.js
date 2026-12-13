@@ -2,7 +2,7 @@
   'use strict';
 
   const FIBA = global.FIBA;
-  const STORAGE_KEY = 'fiba_studio_clubs_v7';
+  const STORAGE_KEY = 'fiba_studio_clubs_v8';
 
   // Estado principal do Studio
   const state = {
@@ -497,7 +497,7 @@
     // Lista dos 5 jogadores do elenco
     const rosterCard = document.createElement('div');
     rosterCard.className = 'section-card';
-    rosterCard.innerHTML = `<div class="section-title"><span>Elenco Futsal (4 Linha + 1 Goleiro)</span></div>`;
+    rosterCard.innerHTML = `<div class="section-title"><span>Elenco Completo (11 Titulares + 11 Reservas)</span></div>`;
     const list = document.createElement('div');
     list.className = 'roster-list';
 
@@ -712,7 +712,8 @@
       { key: 'shotAccuracy', label: 'Precisão de Chute (PCH)' },
       { key: 'passAccuracy', label: 'Precisão de Passe (PAS)' },
       { key: 'dribbling', label: 'Capacidade de Drible (DRI)' },
-      { key: 'defending', label: 'Capacidade de Defesa (DEF)' }
+      { key: 'defending', label: 'Capacidade de Defesa (DEF)' },
+      { key: 'resistencia', label: 'Resistência Física (RES)' }
     ];
 
     STATS.forEach((st) => {

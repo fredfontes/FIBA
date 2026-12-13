@@ -4,6 +4,19 @@
   const FIBA = global.FIBA;
   const clubs = FIBA.loadAllClubs();
   let save = FIBA.loadSave();
+  // 1ª visita: mantém padrão FLA (urubu) x PAL (porco). A partir da 2ª visita/refresh: visitante aleatório e mandante escolhido pelo player!
+  const isFirstVisitSession = !save.hasVisited;
+  if (isFirstVisitSession) {
+    save.hasVisited = true;
+    save.quickMatch.homeId = 'urubu';
+    save.quickMatch.awayId = 'porco';
+    FIBA.persistSave(save);
+  } else {
+    const awayPoolInit = clubs.filter((c) => c.id !== save.quickMatch.homeId);
+    if (awayPoolInit.length) {
+      save.quickMatch.awayId = awayPoolInit[Math.floor(Math.random() * awayPoolInit.length)].id;
+    }
+  }
 
   let currentScreen = 'title';
   let bgDemoEngine = null;
@@ -11,6 +24,7 @@
   let currentMatchContext = null; // { type: 'quick' | 'tournament', homeId, awayId, arena, format, halfMinutes }
   let tourneySelectedId = save.quickMatch.homeId || clubs[0].id;
   let tourneyHalfMin = 2;
+  let tourneyMode = 'campo'; // 'campo' (11x11) | 'quadra' (5x5)
 
   // Estado de navegação por teclado (idêntico ao NBU/new)
   let titleFocusIdx = 0;
@@ -65,7 +79,19 @@
     }
 
     if (name === 'title') { renderTitleScreen(); syncTitleFocus(); }
-    if (name === 'quick') { quickZone = 'home'; quickFocusSide = 'home'; renderQuickScreen(); syncQuickFocus(); }
+    if (name === 'quick') {
+      // Na 1ª visita mantém FLA x PAL; a partir da 2ª visita/refresh sorteia visitante aleatório diferente do mandante!
+      if (!isFirstVisitSession) {
+        const awayPool = clubs.filter((c) => c.id !== save.quickMatch.homeId);
+        if (awayPool.length) {
+          save.quickMatch.awayId = awayPool[Math.floor(Math.random() * awayPool.length)].id;
+        }
+      }
+      quickZone = 'home';
+      quickFocusSide = 'home';
+      renderQuickScreen();
+      syncQuickFocus();
+    }
     if (name === 'tourneySelect') { tourneyFocusZone = 'club'; tourneyHeaderIdx = 0; renderTourneySelectScreen(); syncTourneySelectFocus(); }
     if (name === 'bracket') { bracketFocusZone = 'center'; bracketHeaderIdx = 0; renderBracketScreen(); syncBracketFocus(); }
     if (name === 'options') { optionsFocusIdx = 0; renderOptionsScreen(); syncOptionsFocus(); }
@@ -331,6 +357,9 @@
       renderTourneySelectScreen();
     }, false);
 
+    document.querySelectorAll('#tourney-select-screen [data-tmode]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tmode === tourneyMode);
+    });
     document.querySelectorAll('#tourney-select-screen [data-ttime]').forEach((b) => {
       b.classList.toggle('active', parseInt(b.dataset.ttime, 10) === tourneyHalfMin);
     });
@@ -349,7 +378,8 @@
       final: 'Campeonato FIBA — GRANDE FINAL',
       finished: 'Campeonato FIBA — Encerrado'
     };
-    titleEl.textContent = phaseNames[t.phase] || 'Campeonato FIBA';
+    const modeBadge = t.mode === 'campo' ? 'Campo 11×11' : 'Quadra Futsal 5×5';
+    titleEl.textContent = (phaseNames[t.phase] || 'Campeonato FIBA') + ` • ${modeBadge}`;
     subEl.textContent = '4 Grupos de 5 times • Os 2 melhores avançam ao mata-mata • Progresso salvo automaticamente';
 
     // Renderiza os 4 grupos
@@ -409,16 +439,41 @@
     } else if (nextMatch) {
       const h = getClubById(nextMatch.homeId);
       const a = getClubById(nextMatch.awayId);
+      const userIsHomeNow = nextMatch.homeId === t.userClubId;
+      const upcoming = FIBA.getUpcomingUserMatches ? FIBA.getUpcomingUserMatches(t) : [];
+      const upcomingHtml = upcoming.length ? `
+        <div style="margin-top:8px;">
+          <div style="font-family:var(--font-title);font-size:12px;color:#93c5fd;margin-bottom:6px;">PRÓXIMAS PARTIDAS</div>
+          <div class="ko-list">
+            ${upcoming.map((um) => {
+              const uh = getClubById(um.homeId);
+              const ua = getClubById(um.awayId);
+              const tag = um.userIsHome ? 'CASA' : 'FORA';
+              const tagCol = um.userIsHome ? '#4ade80' : '#fbbf24';
+              return `<div class="ko-match user-m">
+                <span style="font-size:11px;color:#93c5fd;">R${um.round}</span>
+                <span>${uh.abbr} × ${ua.abbr}</span>
+                <span style="font-size:10px;font-weight:800;color:${tagCol};">${tag}</span>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>
+      ` : '';
+
       topCardHtml = `
         <div class="next-match-card">
           <div style="font-size:12px;color:#fde047;font-weight:800;text-transform:uppercase;">${nextMatch.label}</div>
+          <div style="font-size:11px;color:${userIsHomeNow ? '#4ade80' : '#fbbf24'};font-weight:800;letter-spacing:0.06em;">
+            ${userIsHomeNow ? 'MANDANTE • JOGA EM CASA (ESQUERDA)' : `VISITANTE • ESTÁDIO DO ${h.name.toUpperCase()} (${h.abbr}) (DIREITA)`}
+          </div>
           <div class="next-match-shields">
-            <div style="text-align:center;">${FIBA.renderClubShieldSVG(h, 64)}<div style="font-size:12px;color:#fff;">${h.abbr}</div></div>
+            <div style="text-align:center;">${FIBA.renderClubShieldSVG(h, 64)}<div style="font-size:12px;color:#fff;">${h.abbr} <span style="opacity:0.65;font-size:10px;">(CASA)</span></div></div>
             <span>×</span>
-            <div style="text-align:center;">${FIBA.renderClubShieldSVG(a, 64)}<div style="font-size:12px;color:#fff;">${a.abbr}</div></div>
+            <div style="text-align:center;">${FIBA.renderClubShieldSVG(a, 64)}<div style="font-size:12px;color:#fff;">${a.abbr} <span style="opacity:0.65;font-size:10px;">(FORA)</span></div></div>
           </div>
           <button id="btn-play-next-tourney" class="btn btn-gold" style="width:100%;"><span class="mi">play_arrow</span> Jogar Partida</button>
         </div>
+        ${upcomingHtml}
       `;
     }
 
@@ -449,16 +504,18 @@
     if (playBtn && nextMatch) {
       playBtn.addEventListener('click', () => {
         FIBA.sound.playClick();
-        // Usuário sempre controla o lado 'home' na partida para consistência dos controles (ataca +X)
+        // Mantém o mandante real como 'home' (estádio/quadra do mandante!). Se o usuário for visitante, joga do lado direito ('away')!
         const userIsHome = nextMatch.homeId === t.userClubId;
+        const isCampoTourney = t.mode === 'campo';
         startMatch({
           type: 'tournament',
-          homeId: userIsHome ? nextMatch.homeId : nextMatch.awayId,
-          awayId: userIsHome ? nextMatch.awayId : nextMatch.homeId,
+          homeId: nextMatch.homeId,
+          awayId: nextMatch.awayId,
+          humanSide: userIsHome ? 'home' : 'away',
           origHomeId: nextMatch.homeId,
           origAwayId: nextMatch.awayId,
-          arena: 'oficial',
-          format: '5v5',
+          arena: isCampoTourney ? 'campo' : 'oficial',
+          format: isCampoTourney ? '11v11' : '5v5',
           halfMinutes: t.halfMinutes
         });
       });
@@ -525,7 +582,8 @@
     el.textContent = text;
     el.className = `hud-banner show tone-${tone || 'info'}`;
     clearTimeout(bannerTimeout);
-    bannerTimeout = setTimeout(() => el.classList.remove('show'), 1750);
+    const dur = (text && text.indexOf('SUBSTITUIÇÃO') !== -1) ? 3400 : 1750;
+    bannerTimeout = setTimeout(() => el.classList.remove('show'), dur);
   }
 
   function startMatch(ctx) {
@@ -580,6 +638,7 @@
     activeMatch = new FIBA.FutsalMatchEngine(canvasWrap, {
       homeClub: home,
       awayClub: away,
+      humanSide: ctx.humanSide || 'home',
       arena: engineArena,
       format: isField ? '11v11' : (ctx.format || '5v5'),
       homeFormation: homeForm,
@@ -627,7 +686,7 @@
         }
 
         const meter = document.getElementById('hud-shot-meter');
-        const isChargingBar = hud.shotCharging || hud.passCharging || hud.lobCharging;
+        const isChargingBar = hud.shotCharging || hud.passCharging || hud.lobCharging || hud.throughCharging;
         meter.classList.toggle('show', !!isChargingBar);
         if (hud.shotCharging) {
           const pct = Math.round(hud.shotCharge * 100);
@@ -644,8 +703,13 @@
         } else if (hud.lobCharging) {
           const pct = Math.round(hud.lobCharge * 100);
           document.getElementById('hud-shot-label').textContent = hud.lobSpecialMode
-            ? 'ASSISTÊNCIA AÉREA (E+A)'
+            ? (hud.setPieceActive ? 'PROFUNDIDADE RASTEIRA (E+A)' : 'ASSISTÊNCIA AÉREA (E+A)')
             : 'FORÇA DO LANÇAMENTO (A)';
+          document.getElementById('hud-shot-fill').style.width = pct + '%';
+          document.getElementById('hud-shot-pct').textContent = pct + '%';
+        } else if (hud.throughCharging) {
+          const pct = Math.round(hud.throughCharge * 100);
+          document.getElementById('hud-shot-label').textContent = 'FORÇA RASTEIRA (E)';
           document.getElementById('hud-shot-fill').style.width = pct + '%';
           document.getElementById('hud-shot-pct').textContent = pct + '%';
         }
@@ -698,6 +762,7 @@
           }
         }
       },
+      onHalfTime: (ht) => openHalfTimeMenu(ht),
       onMatchEnd: (res) => handleMatchEnd(res)
     });
   }
@@ -707,8 +772,12 @@
     const home = getClubById(ctx.homeId);
     const away = getClubById(ctx.awayId);
 
-    if (res.homeScore > res.awayScore) save.career.wins++;
-    else if (res.homeScore < res.awayScore) save.career.losses++;
+    const userIsAway = ctx.humanSide === 'away';
+    const userScore = userIsAway ? res.awayScore : res.homeScore;
+    const oppScore = userIsAway ? res.homeScore : res.awayScore;
+
+    if (userScore > oppScore) save.career.wins++;
+    else if (userScore < oppScore) save.career.losses++;
     else save.career.draws++;
 
     if (ctx.type === 'tournament' && save.tournament) {
@@ -727,7 +796,7 @@
     }
     FIBA.persistSave(save);
 
-    const title = res.homeScore > res.awayScore ? 'VITÓRIA!' : res.homeScore < res.awayScore ? 'DERROTA' : 'EMPATE!';
+    const title = userScore > oppScore ? 'VITÓRIA!' : userScore < oppScore ? 'DERROTA' : 'EMPATE!';
     document.getElementById('match-end-title').textContent = title;
     document.getElementById('match-end-score').textContent = `${home.name} (${home.abbr}) ${res.homeScore} × ${res.awayScore} ${away.name} (${away.abbr})`;
 
@@ -895,6 +964,13 @@
     });
 
     // Campeonato
+    document.querySelectorAll('#tourney-select-screen [data-tmode]').forEach((b) => {
+      b.addEventListener('click', () => {
+        FIBA.sound.playClick();
+        tourneyMode = b.dataset.tmode === 'quadra' ? 'quadra' : 'campo';
+        renderTourneySelectScreen();
+      });
+    });
     document.querySelectorAll('#tourney-select-screen [data-ttime]').forEach((b) => {
       b.addEventListener('click', () => {
         FIBA.sound.playClick();
@@ -908,7 +984,7 @@
     });
     document.getElementById('btn-create-tourney').addEventListener('click', () => {
       FIBA.sound.playClick();
-      save.tournament = FIBA.createTournament(clubs, tourneySelectedId, tourneyHalfMin);
+      save.tournament = FIBA.createTournament(clubs, tourneySelectedId, tourneyHalfMin, tourneyMode);
       FIBA.persistSave(save);
       showScreen('bracket');
     });
@@ -985,6 +1061,17 @@
     // Pausa
     document.getElementById('btn-pause-resume').addEventListener('click', () => {
       toggleMatchPause(false);
+    });
+    document.getElementById('btn-pause-subs').addEventListener('click', () => {
+      FIBA.sound.playClick();
+      openSubsModal();
+    });
+    document.getElementById('btn-close-subs').addEventListener('click', () => {
+      FIBA.sound.playClick();
+      document.getElementById('subs-modal').classList.add('hidden');
+    });
+    document.getElementById('btn-confirm-sub').addEventListener('click', () => {
+      confirmSelectedSub();
     });
     document.getElementById('btn-pause-music').addEventListener('click', () => {
       save.settings.musicOn = !save.settings.musicOn;
@@ -1293,10 +1380,21 @@
 
       if (e.code === 'Escape') {
         e.preventDefault();
+        const subsModal = document.getElementById('subs-modal');
+        if (subsModal && !subsModal.classList.contains('hidden')) {
+          subsModal.classList.add('hidden');
+          return;
+        }
         if (activeMatch && !activeMatch.paused && activeMatch.skipCurrentAnimation && activeMatch.skipCurrentAnimation()) {
           return;
         }
         toggleMatchPause();
+        return;
+      }
+
+      const subsModal = document.getElementById('subs-modal');
+      if (subsModal && !subsModal.classList.contains('hidden')) {
+        handleSubsKeyDown(e);
         return;
       }
 
@@ -1451,10 +1549,301 @@
     if (cLbl) cLbl.textContent = `Torcida: ${save.settings.crowdOn ? 'ON' : 'OFF'}`;
   }
 
+  let selectedOutId = null;
+  let selectedInId = null;
+  let subsZone = 'starters'; // 'tactic' | 'starters' | 'bench' | 'footer'
+  let subsTacticIdx = 0;
+  let subsStarterIdx = 0;
+  let subsBenchIdx = 0;
+  let subsFooterIdx = 0;
+
+  function openSubsModal() {
+    if (!activeMatch) return;
+    selectedOutId = null;
+    selectedInId = null;
+    subsZone = 'starters';
+    subsTacticIdx = 0;
+    subsStarterIdx = 0;
+    subsBenchIdx = 0;
+    subsFooterIdx = 0;
+    renderSubsModal();
+    document.getElementById('subs-modal').classList.remove('hidden');
+    syncSubsFocus();
+  }
+
+  function syncSubsFocus() {
+    const tactBtns = Array.from(document.querySelectorAll('#subs-tactic-btns button'));
+    const starterRows = Array.from(document.querySelectorAll('#subs-starters-list .sub-player-row'));
+    const benchRows = Array.from(document.querySelectorAll('#subs-bench-list .sub-player-row'));
+    const footerBtns = [document.getElementById('btn-confirm-sub'), document.getElementById('btn-close-subs')].filter(Boolean);
+
+    tactBtns.forEach((b, i) => b.classList.toggle('kbd-active', subsZone === 'tactic' && i === subsTacticIdx));
+    starterRows.forEach((r, i) => {
+      const on = subsZone === 'starters' && i === subsStarterIdx;
+      r.classList.toggle('kbd-active', on);
+      if (on) r.scrollIntoView({ block: 'nearest' });
+    });
+    benchRows.forEach((r, i) => {
+      const on = subsZone === 'bench' && i === subsBenchIdx;
+      r.classList.toggle('kbd-active', on);
+      if (on) r.scrollIntoView({ block: 'nearest' });
+    });
+    footerBtns.forEach((b, i) => b.classList.toggle('kbd-active', subsZone === 'footer' && i === subsFooterIdx));
+  }
+
+  function handleSubsKeyDown(e) {
+    const tactRow = document.getElementById('subs-tactic-row');
+    const hasTact = tactRow && !tactRow.classList.contains('hidden');
+    const tactBtns = Array.from(document.querySelectorAll('#subs-tactic-btns button'));
+    const starterRows = Array.from(document.querySelectorAll('#subs-starters-list .sub-player-row'));
+    const benchRows = Array.from(document.querySelectorAll('#subs-bench-list .sub-player-row'));
+    const footerBtns = [document.getElementById('btn-confirm-sub'), document.getElementById('btn-close-subs')].filter(Boolean);
+
+    if (e.code === 'ArrowDown') {
+      e.preventDefault();
+      FIBA.sound.playClick();
+      if (subsZone === 'tactic') {
+        subsZone = 'starters';
+        subsStarterIdx = 0;
+      } else if (subsZone === 'starters') {
+        if (subsStarterIdx < starterRows.length - 1) subsStarterIdx++;
+        else { subsZone = 'footer'; subsFooterIdx = selectedOutId && selectedInId ? 0 : 1; }
+      } else if (subsZone === 'bench') {
+        if (subsBenchIdx < benchRows.length - 1) subsBenchIdx++;
+        else { subsZone = 'footer'; subsFooterIdx = selectedOutId && selectedInId ? 0 : 1; }
+      } else if (subsZone === 'footer') {
+        subsZone = hasTact ? 'tactic' : 'starters';
+      }
+      syncSubsFocus();
+    } else if (e.code === 'ArrowUp') {
+      e.preventDefault();
+      FIBA.sound.playClick();
+      if (subsZone === 'starters') {
+        if (subsStarterIdx > 0) subsStarterIdx--;
+        else if (hasTact) subsZone = 'tactic';
+        else subsZone = 'footer';
+      } else if (subsZone === 'bench') {
+        if (subsBenchIdx > 0) subsBenchIdx--;
+        else if (hasTact) subsZone = 'tactic';
+        else subsZone = 'footer';
+      } else if (subsZone === 'footer') {
+        subsZone = 'bench';
+        subsBenchIdx = Math.max(0, benchRows.length - 1);
+      } else if (subsZone === 'tactic') {
+        subsZone = 'footer';
+      }
+      syncSubsFocus();
+    } else if (e.code === 'ArrowRight') {
+      e.preventDefault();
+      FIBA.sound.playClick();
+      if (subsZone === 'tactic' && tactBtns.length) {
+        subsTacticIdx = (subsTacticIdx + 1) % tactBtns.length;
+      } else if (subsZone === 'starters' && benchRows.length) {
+        subsZone = 'bench';
+        subsBenchIdx = Math.min(subsStarterIdx, benchRows.length - 1);
+      } else if (subsZone === 'footer' && footerBtns.length) {
+        subsFooterIdx = (subsFooterIdx + 1) % footerBtns.length;
+      }
+      syncSubsFocus();
+    } else if (e.code === 'ArrowLeft') {
+      e.preventDefault();
+      FIBA.sound.playClick();
+      if (subsZone === 'tactic' && tactBtns.length) {
+        subsTacticIdx = (subsTacticIdx - 1 + tactBtns.length) % tactBtns.length;
+      } else if (subsZone === 'bench' && starterRows.length) {
+        subsZone = 'starters';
+        subsStarterIdx = Math.min(subsBenchIdx, starterRows.length - 1);
+      } else if (subsZone === 'footer' && footerBtns.length) {
+        subsFooterIdx = (subsFooterIdx - 1 + footerBtns.length) % footerBtns.length;
+      }
+      syncSubsFocus();
+    } else if (e.code === 'Enter' || e.code === 'Space') {
+      e.preventDefault();
+      if (subsZone === 'tactic' && tactBtns[subsTacticIdx]) {
+        tactBtns[subsTacticIdx].click();
+      } else if (subsZone === 'starters' && starterRows[subsStarterIdx]) {
+        starterRows[subsStarterIdx].click();
+        if (benchRows.length) {
+          subsZone = 'bench';
+          subsBenchIdx = Math.min(subsBenchIdx, benchRows.length - 1);
+          syncSubsFocus();
+        }
+      } else if (subsZone === 'bench' && benchRows[subsBenchIdx]) {
+        benchRows[subsBenchIdx].click();
+        if (selectedOutId && selectedInId) {
+          subsZone = 'footer';
+          subsFooterIdx = 0;
+          syncSubsFocus();
+        }
+      } else if (subsZone === 'footer' && footerBtns[subsFooterIdx]) {
+        footerBtns[subsFooterIdx].click();
+      }
+    }
+  }
+
+  function renderSubsModal(statusMsg) {
+    if (!activeMatch || !activeMatch.getTeamRosterState) return;
+    const side = activeMatch.humanSide || 'home';
+    const st = activeMatch.getTeamRosterState(side);
+
+    const ruleEl = document.getElementById('subs-rule-pill');
+    if (ruleEl) {
+      ruleEl.textContent = st.isField
+        ? `Brasileirão: ${st.used}/${st.maxSubs} trocas • ${st.windows}/${st.maxWindows} janelas${st.inHalfTimeBreak ? ' (Intervalo livre!)' : ''}`
+        : `Futsal: Substituições Livres (${st.used} feitas)`;
+    }
+
+    // Seletor de Formação Tática
+    const tactRow = document.getElementById('subs-tactic-row');
+    const tactBtns = document.getElementById('subs-tactic-btns');
+    if (tactRow && tactBtns) {
+      tactRow.classList.toggle('hidden', !st.isField);
+      if (st.isField) {
+        const forms = FIBA.FORMATION_LIST || ['4-3-3', '4-4-2', '4-2-4', '4-5-1', '3-4-3', '3-3-4', '3-5-2'];
+        tactBtns.innerHTML = forms.map((f) => `<button class="btn ${f === st.formation ? 'active' : ''}" data-sub-form="${f}" style="padding:4px 10px;font-size:12px;">${f}</button>`).join('');
+        tactBtns.querySelectorAll('[data-sub-form]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            FIBA.sound.playClick();
+            activeMatch.setTeamFormation(side, btn.dataset.subForm);
+            renderSubsModal(`Formação alterada para ${btn.dataset.subForm}!`);
+          });
+        });
+      }
+    }
+
+    // Lista de titulares em campo (com stamina atual e resistência)
+    const startersEl = document.getElementById('subs-starters-list');
+    startersEl.innerHTML = st.starters.map((p) => {
+      const stam = Math.round(p.stamina);
+      const col = stam <= 35 ? '#ef4444' : stam <= 65 ? '#facc15' : '#4ade80';
+      const ovr = FIBA.calcOverall(p.data);
+      const isSel = selectedOutId === p.id;
+      return `
+        <div class="sub-player-row ${isSel ? 'selected' : ''}" data-out-id="${p.id}">
+          <span><b>#${p.data.number}</b> ${p.data.name} <span style="opacity:0.7;font-size:11px;">(${p.data.position})</span></span>
+          <span style="display:flex;align-items:center;gap:8px;">
+            <span style="font-size:11px;color:#93c5fd;">OVR ${ovr}</span>
+            <span class="sub-stam-bar" title="Stamina ${stam}%"><span class="sub-stam-fill" style="width:${stam}%;background:${col};"></span></span>
+            <span style="font-size:11px;min-width:28px;text-align:right;">${stam}%</span>
+          </span>
+        </div>
+      `;
+    }).join('');
+    startersEl.querySelectorAll('[data-out-id]').forEach((el) => {
+      el.addEventListener('click', () => {
+        FIBA.sound.playClick();
+        selectedOutId = el.dataset.outId;
+        renderSubsModal();
+      });
+    });
+
+    // Lista de reservas (11 reservas)
+    const benchEl = document.getElementById('subs-bench-list');
+    benchEl.innerHTML = st.bench.map((b) => {
+      const ovr = FIBA.calcOverall(b);
+      const res = b.resistencia !== undefined ? b.resistencia : 80;
+      const isSel = selectedInId === b.id;
+      return `
+        <div class="sub-player-row ${isSel ? 'selected' : ''}" data-in-id="${b.id}">
+          <span><b>#${b.number}</b> ${b.name} <span style="opacity:0.7;font-size:11px;">(${b.position})</span></span>
+          <span style="display:flex;align-items:center;gap:8px;">
+            <span style="font-size:11px;color:#86efac;">RES ${res}</span>
+            <span style="font-size:11px;color:#fde047;">OVR ${ovr}</span>
+          </span>
+        </div>
+      `;
+    }).join('');
+    benchEl.querySelectorAll('[data-in-id]').forEach((el) => {
+      el.addEventListener('click', () => {
+        FIBA.sound.playClick();
+        selectedInId = el.dataset.inId;
+        renderSubsModal();
+      });
+    });
+
+    const confirmBtn = document.getElementById('btn-confirm-sub');
+    if (confirmBtn) confirmBtn.disabled = !(selectedOutId && selectedInId);
+    const msgEl = document.getElementById('subs-msg');
+    if (msgEl) {
+      msgEl.textContent = statusMsg || (selectedOutId && selectedInId
+        ? 'Clique em "Confirmar Troca" para efetuar a substituição.'
+        : 'Selecione um titular (esquerda) e um reserva (direita).');
+    }
+    syncSubsFocus();
+  }
+
+  function confirmSelectedSub() {
+    if (!activeMatch || !selectedOutId || !selectedInId) return;
+    const side = activeMatch.humanSide || 'home';
+    const res = activeMatch.substitutePlayer(side, selectedOutId, selectedInId);
+    if (res.ok) {
+      FIBA.sound.playClick();
+      selectedOutId = null;
+      selectedInId = null;
+      renderSubsModal(`Substituição feita: SAI ${res.outName} ⇄ ENTRA ${res.inName}!`);
+    } else {
+      renderSubsModal(res.reason || 'Não foi possível realizar a substituição.');
+    }
+  }
+
+  function openHalfTimeMenu(ht) {
+    if (!activeMatch || !currentMatchContext) return;
+    const home = getClubById(currentMatchContext.homeId);
+    const away = getClubById(currentMatchContext.awayId);
+    const pt = ht.stats.possessionTime || { home: 1, away: 1 };
+    const totalP = Math.max(0.01, pt.home + pt.away);
+    const homePoss = Math.round((pt.home / totalP) * 100);
+    const awayPoss = 100 - homePoss;
+    const cH = (ht.stats.cards && ht.stats.cards.home) || { yellow: 0, red: 0 };
+    const cA = (ht.stats.cards && ht.stats.cards.away) || { yellow: 0, red: 0 };
+
+    const titleEl = document.getElementById('pause-modal-title');
+    const subEl = document.getElementById('pause-modal-sub');
+    const resLbl = document.getElementById('pause-resume-label');
+    const statsEl = document.getElementById('pause-halftime-stats');
+
+    if (titleEl) titleEl.textContent = 'INTERVALO — FIM DO 1º TEMPO';
+    if (subEl) subEl.textContent = `${home.abbr} ${ht.homeScore} × ${ht.awayScore} ${away.abbr} • Stamina parcialmente recarregada`;
+    if (resLbl) resLbl.textContent = 'Iniciar 2º Tempo';
+
+    if (statsEl) {
+      const rows = [
+        ['Placar', `${home.abbr} ${ht.homeScore}`, `${ht.awayScore} ${away.abbr}`],
+        ['Posse de Bola', `${homePoss}%`, `${awayPoss}%`],
+        ['Chutes a Gol', ht.stats.shots.home, ht.stats.shots.away],
+        ['Faltas', ht.fouls.home, ht.fouls.away],
+        ['Cartões', `🟨${cH.yellow} 🟥${cH.red}`, `🟨${cA.yellow} 🟥${cA.red}`]
+      ];
+      statsEl.innerHTML = rows.map(([lbl, hVal, aVal]) => `
+        <div class="ms-row">
+          <span class="ms-val">${hVal}</span>
+          <span class="ms-label">${lbl}</span>
+          <span class="ms-val">${aVal}</span>
+        </div>
+      `).join('');
+      statsEl.classList.remove('hidden');
+    }
+
+    document.getElementById('pause-modal').classList.remove('hidden');
+    pauseFocusIdx = 0;
+    syncPauseFocus();
+    syncPauseAudioLabels();
+    FIBA.sound.pauseAllMatchAudio();
+    FIBA.sound.playRandomPauseMusic();
+  }
+
   function toggleMatchPause(force) {
     if (!activeMatch || activeMatch.phase === 'ended') return;
     const isPaused = activeMatch.togglePause(force);
     document.getElementById('pause-modal').classList.toggle('hidden', !isPaused);
+    const titleEl = document.getElementById('pause-modal-title');
+    const subEl = document.getElementById('pause-modal-sub');
+    const resLbl = document.getElementById('pause-resume-label');
+    const statsEl = document.getElementById('pause-halftime-stats');
+    if (titleEl) titleEl.textContent = 'PAUSA';
+    if (subEl) subEl.textContent = 'Pressione ESC para continuar';
+    if (resLbl) resLbl.textContent = 'Continuar Partida';
+    if (statsEl) statsEl.classList.add('hidden');
     if (isPaused) {
       pauseFocusIdx = 0;
       syncPauseFocus();
@@ -1511,6 +1900,63 @@
       btn.addEventListener('pointerdown', (e) => { e.preventDefault(); if (activeMatch) activeMatch.setVirtualKey(code, true); });
       btn.addEventListener('pointerup', () => { if (activeMatch) activeMatch.setVirtualKey(code, false); });
       btn.addEventListener('pointercancel', () => { if (activeMatch) activeMatch.setVirtualKey(code, false); });
+    });
+  }
+
+  // Inicialização PWA (Service Worker + botão Instalar oculto se já instalado)
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    });
+  }
+
+  let deferredInstallPrompt = null;
+  const btnMenuInstall = document.getElementById('btn-menu-install');
+
+  function isRunningStandalonePWA() {
+    return (
+      window.matchMedia('(display-mode: fullscreen)').matches ||
+      window.matchMedia('(display-mode: standalone)').matches ||
+      window.navigator.standalone === true
+    );
+  }
+
+  function tryEnterPwaFullscreen() {
+    if (!isRunningStandalonePWA()) return;
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    }
+  }
+  window.addEventListener('pointerdown', tryEnterPwaFullscreen, { once: true });
+  window.addEventListener('keydown', tryEnterPwaFullscreen, { once: true });
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (!isRunningStandalonePWA() && btnMenuInstall) {
+      btnMenuInstall.classList.remove('hidden');
+      syncTitleFocus();
+    }
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    if (btnMenuInstall) {
+      btnMenuInstall.classList.add('hidden');
+      syncTitleFocus();
+    }
+  });
+
+  if (btnMenuInstall) {
+    if (isRunningStandalonePWA()) btnMenuInstall.classList.add('hidden');
+    btnMenuInstall.addEventListener('click', async () => {
+      if (!deferredInstallPrompt) return;
+      FIBA.sound.playClick();
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice.catch(() => {});
+      deferredInstallPrompt = null;
+      btnMenuInstall.classList.add('hidden');
+      syncTitleFocus();
     });
   }
 

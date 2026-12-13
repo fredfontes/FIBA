@@ -1,0 +1,27 @@
+{
+  "name": "FIBA — Futebol Independente Brasileiro Amador",
+  "short_name": "FIBA 3D",
+  "description": "Futebol de Campo 11x11 e Futsal 5x5 em 3D Low-Poly estilo Arcade PS2 com 20 clubes, Campeonato FIBA, 4 arenas e Estúdio 3D.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone", "minimal-ui"],
+  "orientation": "landscape",
+  "background_color": "#060b18",
+  "theme_color": "#1d4ed8",
+  "categories": ["games", "sports"],
+  "icons": [
+    {
+      "src": "./assets/fiba-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./assets/fiba-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
