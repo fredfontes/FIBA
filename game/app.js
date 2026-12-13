@@ -986,6 +986,20 @@
     document.getElementById('btn-pause-resume').addEventListener('click', () => {
       toggleMatchPause(false);
     });
+    document.getElementById('btn-pause-music').addEventListener('click', () => {
+      save.settings.musicOn = !save.settings.musicOn;
+      FIBA.persistSave(save);
+      FIBA.sound.applySettings(save.settings);
+      if (save.settings.musicOn) FIBA.sound.playRandomPauseMusic();
+      else FIBA.sound.stopMenuMusic();
+      syncPauseAudioLabels();
+    });
+    document.getElementById('btn-pause-crowd').addEventListener('click', () => {
+      save.settings.crowdOn = !save.settings.crowdOn;
+      FIBA.persistSave(save);
+      FIBA.sound.applySettings(save.settings);
+      syncPauseAudioLabels();
+    });
     document.getElementById('btn-pause-restart').addEventListener('click', () => {
       if (currentMatchContext) startMatch(currentMatchContext);
     });
@@ -1279,6 +1293,9 @@
 
       if (e.code === 'Escape') {
         e.preventDefault();
+        if (activeMatch && !activeMatch.paused && activeMatch.skipCurrentAnimation && activeMatch.skipCurrentAnimation()) {
+          return;
+        }
         toggleMatchPause();
         return;
       }
@@ -1427,6 +1444,13 @@
     btns.forEach((el, idx) => el.classList.toggle('kbd-active', idx === modalFocusIdx));
   }
 
+  function syncPauseAudioLabels() {
+    const mLbl = document.getElementById('pause-music-label');
+    const cLbl = document.getElementById('pause-crowd-label');
+    if (mLbl) mLbl.textContent = `Música: ${save.settings.musicOn ? 'ON' : 'OFF'}`;
+    if (cLbl) cLbl.textContent = `Torcida: ${save.settings.crowdOn ? 'ON' : 'OFF'}`;
+  }
+
   function toggleMatchPause(force) {
     if (!activeMatch || activeMatch.phase === 'ended') return;
     const isPaused = activeMatch.togglePause(force);
@@ -1434,9 +1458,12 @@
     if (isPaused) {
       pauseFocusIdx = 0;
       syncPauseFocus();
+      syncPauseAudioLabels();
+      FIBA.sound.pauseAllMatchAudio();
       FIBA.sound.playRandomPauseMusic();
     } else {
       FIBA.sound.stopMenuMusic();
+      FIBA.sound.resumeAllMatchAudio();
     }
   }
 

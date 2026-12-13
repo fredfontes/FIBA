@@ -48,7 +48,8 @@
     { id: 'gk_dominio_peito', label: '29. GK Domínio no Peito', group: 'goleiro', loop: false, duration: 0.85, showBall: true },
     { id: 'gk_cabeceio_frente', label: '29a. GK Cabeceio pra Frente', group: 'goleiro', loop: false, duration: 0.72, showBall: true },
     { id: 'arremesso_lateral', label: '30. Arremesso Lateral (Mãos)', group: 'linha', loop: false, duration: 0.9, showBall: true },
-    { id: 'barreira_falta', label: '31. Barreira na Falta', group: 'linha', loop: true, duration: 1.4, showBall: false }
+    { id: 'barreira_falta', label: '31. Barreira na Falta', group: 'linha', loop: true, duration: 1.4, showBall: false },
+    { id: 'pegar_bola_chao', label: '32. Abaixar / Pegar Bola no Chão', group: 'linha', loop: false, duration: 0.72, showBall: true }
   ];
 
   function resetRig(rig) {
@@ -644,6 +645,25 @@
         rig.rightHip.rotation.set(0, 0, -0.04);
         rig.leftKnee.rotation.x = 0.08;
         rig.rightKnee.rotation.x = 0.08;
+        break;
+      }
+
+      case 'pegar_bola_chao': {
+        // Jogador se abaixa, dobra os joelhos e estende as duas mãos para pegar/reposicionar a bola no chão
+        const bend = Math.sin(u * Math.PI);
+        rig.pelvis.position.set(0, 0.94 - bend * 0.34, bend * 0.08);
+        rig.torso.rotation.x = bend * 0.92;
+        rig.head.rotation.x = -bend * 0.25;
+        rig.leftHip.rotation.set(-bend * 0.75, 0, 0.12);
+        rig.leftKnee.rotation.x = bend * 1.15;
+        rig.rightHip.rotation.set(-bend * 0.65, 0, -0.12);
+        rig.rightKnee.rotation.x = bend * 1.05;
+        rig.leftShoulder.rotation.set(-bend * 0.95 - 0.15, 0.18, 0.14);
+        rig.leftElbow.rotation.x = -0.25 - (1 - bend) * 0.55;
+        rig.rightShoulder.rotation.set(-bend * 0.95 - 0.15, -0.18, -0.14);
+        rig.rightElbow.rotation.x = -0.25 - (1 - bend) * 0.55;
+        const lift = u > 0.5 ? (u - 0.5) * 2 : 0;
+        ball.position.set(0, 0.14 + lift * 0.95, 0.36);
         break;
       }
 

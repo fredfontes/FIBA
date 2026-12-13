@@ -804,6 +804,62 @@
       return this.paused;
     }
 
+    // ESC durante animações de bola parada (lateral/falta/escanteio) ou retorno de gol pula direto para a cobrança!
+    skipCurrentAnimation() {
+      if (this.phase === 'setpiece_setup' && this.setPiece) {
+        const sp = this.setPiece;
+        sp.fetchStage = 'done';
+        sp.foulAdjustDone = true;
+        sp.helperPlayer = null;
+        sp.setupTimer = 0;
+        this.ballVel.set(0, 0, 0);
+        this.players.forEach((p) => {
+          p.pos.copy(p.setPieceTarget);
+          p.vel.set(0, 0, 0);
+          p.facing = sp.takers.includes(p)
+            ? sp.aimAngle
+            : Math.atan2(sp.spot.x - p.pos.x, sp.spot.z - p.pos.z);
+          p.animId = p.isGK ? 'gk_idle' : (p.setPieceRole === 'wall' ? 'barreira_falta' : (sp.kind === 'throwin' && !this.isField && sp.takers.includes(p) ? 'idle_bola' : 'idle'));
+          p.model.root.position.copy(p.pos);
+          p.model.root.rotation.y = p.facing;
+        });
+        if (sp.kind === 'throwin' && this.isField && sp.takers[0]) {
+          const tk = sp.takers[0];
+          this.ballPos.set(tk.pos.x + Math.sin(sp.aimAngle) * 0.25, 1.48, tk.pos.z + Math.cos(sp.aimAngle) * 0.25);
+        } else {
+          this.ballPos.set(sp.spot.x, 0.13, sp.spot.z);
+        }
+        this.phase = 'setpiece_ready';
+        if (sp.team === 'home' && !this.opts.demoMode) {
+          this.activePlayer = sp.takers[sp.activeTakerIdx];
+          if (sp.kind === 'throwin') {
+            this.banner(
+              this.isField
+                ? 'ARREMESSO LATERAL (MÃOS): S Curto • A/D Longo • Setas Mirar'
+                : 'LATERAL (COM O PÉ): S Toque • A Alto • D Forte • Setas Mirar',
+              'info'
+            );
+          } else {
+            const label = sp.kind === 'corner' ? 'ESCANTEIO' : sp.kind === 'penalty' ? 'PÊNALTI' : 'FALTA';
+            this.banner(`${label}: D Chute • E+D Curva • S Toque • E+S Troca • A Alto • E+A Profund.`, 'info');
+          }
+        }
+        return true;
+      }
+      if ((this.phase === 'goal' || this.phase === 'goal_return') && this.goalReturnState) {
+        const ks = this.goalReturnState.kickoffSide;
+        this.goalReturnState = null;
+        this.resetPositions(ks);
+        this.phase = 'playing';
+        if (ks === 'home') {
+          this.sfx('playWhistle', false);
+          this.banner('SAÍDA DE BOLA!', 'info');
+        }
+        return true;
+      }
+      return false;
+    }
+
     setCameraMode(mode) {
       this.opts.cameraMode = mode;
     }
@@ -1220,11 +1276,6 @@
       if (!p || p.stunTimer > 0) return;
 
       if (this.ballOwner === p) {
-        if (p.isGK && p.gkHoldingHands) {
-          // Goleiro com a bola nas mãos + D: joga a bola ao ar e chuta forte para frente!
-          this.executeGKPunt(p);
-          return;
-        }
         this.shotCharging = true;
         this.shotCharge = 0.15;
         this.shotCurveMode = !!this.keys.KeyE;
@@ -1265,6 +1316,11 @@
       const isFinesse = !!this.keys.KeyE || this.shotCurveMode;
       this.shotCurveMode = false;
       if (!p || this.ballOwner !== p) return;
+
+      if (p.isGK && p.gkHoldingHands) {
+        this.executeGKPunt(p, power);
+        return;
+      }
 
       if (isFinesse) {
         // E + D: Chute colocado fazendo curva no ângulo!
@@ -1320,8 +1376,9 @@
       this.banner('COLOCADA NO ÂNGULO!', 'info');
     }
 
-    // Goleiro com a bola nas mãos + D: joga ao ar e chuta para frente!
-    executeGKPunt(gk) {
+    // Goleiro com a bola nas mãos + D (com pressão/força): joga ao ar e chuta para frente!
+    executeGKPunt(gk, power) {
+      const pwr = power !== undefined ? clamp(power, 0.25, 1.0) : 0.72;
       gk.gkHoldingHands = false;
       this.ballOwner = null;
       this.ballLockTimer = 0.25;
@@ -1338,15 +1395,17 @@
       const dx = dir.x / len;
       const dz = dir.z / len;
 
-      const speed = 18.5 + ((gk.data.shotPower || 75) / 100) * 4.5;
+      const statFactor = 0.86 + ((gk.data.shotPower || 75) / 100) * 0.26;
+      const speed = (12.2 + pwr * 12.8) * statFactor;
+      const vy = 4.8 + pwr * 4.4;
       this.ballPos.set(gk.pos.x + dx * 0.55, 0.85, gk.pos.z + dz * 0.55);
-      this.ballVel.set(dx * speed, 7.4, dz * speed);
+      this.ballVel.set(dx * speed, vy, dz * speed);
 
       gk.facing = Math.atan2(dx, dz);
       gk.animId = 'gk_chutao_ar';
       gk.animTime = 0;
       gk.actionLock = 0.58;
-      this.sfx('playKick', 1.25);
+      this.sfx('playKick', 0.92 + pwr * 0.35);
       this.banner('CHUTÃO DO GOLEIRO!', 'info');
     }
 
@@ -1655,12 +1714,22 @@
 
     startSetPiece(kind, team, spot) {
       this.ballOwner = null;
-      this.ballVel.set(0, 0, 0);
       this.ballSpin = 0;
       this.shotCharging = false;
       this.shotCharge = 0;
       this.shotCurveMode = false;
-      this.ballPos.set(spot.x, 0.13, spot.z);
+      const usesBallFetch = (kind === 'throwin' || kind === 'corner');
+      // No lateral e no escanteio, mantemos a bola rolando/voando até bater na placa de publicidade e rebater!
+      if (!usesBallFetch) {
+        this.ballVel.set(0, 0, 0);
+        this.ballPos.set(spot.x, 0.13, spot.z);
+      } else {
+        // Se saiu devagar conduzida no pé, dá um pequeno impulso natural para fora da linha
+        if (Math.hypot(this.ballVel.x, this.ballVel.z) < 1.2) {
+          if (kind === 'throwin') this.ballVel.z = Math.sign(spot.z || 1) * 2.4;
+          else this.ballVel.x = Math.sign(spot.x || 1) * 2.4;
+        }
+      }
 
       const attackDir = team === 'home' ? 1 : -1;
       const targetGoal = new THREE.Vector3(attackDir * this.B.halfLength, 0, 0);
@@ -1714,33 +1783,87 @@
         }
       }
 
-      // Companheiros em jogada ensaiada: rápidos/ofensivos buscam zonas abertas sem marcação; demais assumem a formação tática
+      // Companheiros em jogada ensaiada:
+      // No ESCANTEIO, a maioria dos jogadores ALTOS se posiciona dentro da área (1ª trave, pênalti, 2ª trave, pequena área)!
       const otherAtk = atkLine.slice(2);
       const defSide = team === 'home' ? 'away' : 'home';
-      otherAtk.forEach((mate, idx) => {
-        let baseX, baseZ;
-        if (this.isField && FIBA.getTacticalTarget) {
-          const tact = FIBA.getTacticalTarget(this.formations[team], mate.slotIdx, team, true, spot, this.B, this.playStyles[team]);
-          baseX = tact.x;
-          baseZ = tact.z;
-        } else {
-          baseX = clamp(targetGoal.x - attackDir * (4.8 + idx * 2.4), -this.B.halfLength + 2, this.B.halfLength - 2);
-          baseZ = idx % 2 === 0 ? -2.8 : 2.8;
-        }
-        const isOpenRunner = (mate.data.sprintSpeed || 75) >= 80 || mate.roleType === 'W' || mate.roleType === 'ST' || mate.roleType === 'AM';
-        mate.setPieceRole = isOpenRunner ? 'open_run' : 'tactical_walk';
-        if (isOpenRunner) {
-          mate.setPieceTarget.copy(this.findOpenSpaceNear(baseX, baseZ, defSide));
-        } else {
-          mate.setPieceTarget.set(baseX, 0, baseZ);
-        }
-      });
+      if (kind === 'corner') {
+        const byHeight = otherAtk.slice().sort((a, b) => (b.data.height || 176) - (a.data.height || 176));
+        const cornerSign = spot.z >= 0 ? 1 : -1;
+        const boxCount = this.isField ? Math.max(5, Math.ceil(byHeight.length * 0.68)) : Math.min(2, byHeight.length);
+        const boxSlotsField = [
+          { dx: 5.8, dz: cornerSign * 2.4 },   // 1ª trave / pequena área
+          { dx: 9.2, dz: 0.0 },                // marca do pênalti
+          { dx: 6.2, dz: -cornerSign * 3.0 },  // 2ª trave
+          { dx: 10.5, dz: cornerSign * 4.2 },  // entrada 1º pau
+          { dx: 10.8, dz: -cornerSign * 3.8 }, // entrada 2º pau
+          { dx: 7.8, dz: cornerSign * 0.8 },   // miolo da área
+          { dx: 12.2, dz: 0.0 }                // meia-lua
+        ];
+        const boxSlotsCourt = [
+          { dx: 3.4, dz: cornerSign * 1.4 },
+          { dx: 4.6, dz: -cornerSign * 1.6 },
+          { dx: 7.2, dz: 0.0 }
+        ];
+        const slots = this.isField ? boxSlotsField : boxSlotsCourt;
+        byHeight.forEach((mate, idx) => {
+          if (idx < boxCount) {
+            const sl = slots[idx % slots.length];
+            const bx = clamp(targetGoal.x - attackDir * sl.dx, -this.B.halfLength + 1.8, this.B.halfLength - 1.8);
+            const bz = clamp(sl.dz, -this.B.halfWidth + 1.8, this.B.halfWidth - 1.8);
+            mate.setPieceRole = 'open_run';
+            mate.setPieceTarget.set(bx, 0, bz);
+          } else {
+            // Mais baixos/rápidos ficam na sobra da meia-lua e cobertura defensiva
+            const coverDepth = this.isField ? (16.5 + (idx - boxCount) * 8.5) : 9.5;
+            const bx = clamp(targetGoal.x - attackDir * coverDepth, -this.B.halfLength + 3.0, this.B.halfLength - 3.0);
+            const bz = (idx % 2 === 0 ? -1 : 1) * (this.isField ? 4.5 : 2.2);
+            mate.setPieceRole = 'tactical_walk';
+            mate.setPieceTarget.set(bx, 0, bz);
+          }
+        });
+      } else {
+        otherAtk.forEach((mate, idx) => {
+          let baseX, baseZ;
+          if (this.isField && FIBA.getTacticalTarget) {
+            const tact = FIBA.getTacticalTarget(this.formations[team], mate.slotIdx, team, true, spot, this.B, this.playStyles[team]);
+            baseX = tact.x;
+            baseZ = tact.z;
+          } else {
+            baseX = clamp(targetGoal.x - attackDir * (4.8 + idx * 2.4), -this.B.halfLength + 2, this.B.halfLength - 2);
+            baseZ = idx % 2 === 0 ? -2.8 : 2.8;
+          }
+          const isOpenRunner = (mate.data.sprintSpeed || 75) >= 80 || mate.roleType === 'W' || mate.roleType === 'ST' || mate.roleType === 'AM';
+          mate.setPieceRole = isOpenRunner ? 'open_run' : 'tactical_walk';
+          if (isOpenRunner) {
+            mate.setPieceTarget.copy(this.findOpenSpaceNear(baseX, baseZ, defSide));
+          } else {
+            mate.setPieceTarget.set(baseX, 0, baseZ);
+          }
+        });
+      }
       taker1.setPieceRole = 'taker';
       if (taker2) taker2.setPieceRole = 'taker';
       const atkGK = this.players.find((p) => p.side === team && p.isGK);
       if (atkGK) {
-        atkGK.setPieceRole = 'gk';
-        atkGK.setPieceTarget.copy(this.getFormationPos(team, 'GOL', atkGK.slotIdx));
+        // Escanteio no final: perdendo + mais da metade do 2º tempo + time agressivo/ataque alto -> GOLEIRO VAI PARA A ÁREA!
+        const isLosing = this.score[team] < this.score[defSide];
+        const pastHalf2nd = this.half === 2 && this.timeRemaining <= (this.opts.halfMinutes * 60) * 0.5;
+        const avgAtk = atkLine.reduce((sum, pl) => sum + ((pl.data.shotPower || 75) + (pl.data.shotAccuracy || 75)) * 0.5, 0) / Math.max(1, atkLine.length);
+        const aggressiveOrHighAtk = this.playStyles[team] === 'ofensivo' || avgAtk >= 81;
+
+        if (kind === 'corner' && isLosing && pastHalf2nd && aggressiveOrHighAtk) {
+          atkGK.setPieceRole = 'open_run';
+          atkGK.setPieceTarget.set(
+            clamp(targetGoal.x - attackDir * (this.isField ? 8.2 : 4.2), -this.B.halfLength + 2.0, this.B.halfLength - 2.0),
+            0,
+            (spot.z >= 0 ? -1 : 1) * (this.isField ? 2.6 : 1.4)
+          );
+          this.banner('GOLEIRO VAI PARA A ÁREA NO ESCANTEIO!', 'goal');
+        } else {
+          atkGK.setPieceRole = 'gk';
+          atkGK.setPieceTarget.copy(this.getFormationPos(team, 'GOL', atkGK.slotIdx));
+        }
       }
 
       // Time defensor: barreira progressiva por distância!
@@ -1835,8 +1958,17 @@
         hasWall: hasWall,
         wallCenter: wallCenter,
         aimAngle: initialAimAngle,
-        setupTimer: isThrowIn ? 1.55 : 1.25,
-        aiTimer: isThrowIn ? 1.35 : 1.05
+        setupTimer: usesBallFetch ? 1.55 : 1.25,
+        aiTimer: isThrowIn ? 1.35 : 1.05,
+        fetchStage: usesBallFetch ? 'fetch' : 'done', // 'fetch' -> 'pickup' -> 'carry' -> 'place' -> 'done'
+        fetchTimer: 0,
+        fetchMaxWait: 3.8,
+        adBoardHit: false,
+        helperPlayer: null,
+        helperPassDone: false,
+        foulAdjustBall: kind === 'foul' && Math.random() < 0.55,
+        foulAdjustTimer: 0.68,
+        foulAdjustDone: false
       };
 
       if (team === 'home' && !this.opts.demoMode) {
@@ -2345,8 +2477,12 @@
       const sp = this.setPiece;
       if (!sp) return;
 
-      this.ballPos.set(sp.spot.x, 0.13, sp.spot.z);
-      this.ballVel.set(0, 0, 0);
+      const isFetchKind = (sp.kind === 'throwin' || sp.kind === 'corner');
+      // Em bolas paradas normais (ou quando o lateral/escanteio já foi posicionado), mantém a bola no ponto da cobrança
+      if (!isFetchKind || sp.fetchStage === 'done' || sp.fetchStage === 'place') {
+        this.ballPos.set(sp.spot.x, 0.13, sp.spot.z);
+        this.ballVel.set(0, 0, 0);
+      }
 
       // Helper: define animação de cada jogador na bola parada (andando / marcando_defesa / idle / gk_idle)
       const applySetPieceAnim = (p, isMoving) => {
@@ -2386,9 +2522,216 @@
 
       if (this.phase === 'setpiece_setup') {
         // Movimentação suave e orgânica (sem paradas bruscas):
-        // No lateral, o cobrador vai com calma até a linha lateral enquanto um companheiro se aproxima para dar opção!
+        // No lateral: a bola segue rolando até a placa de publicidade, rebate conforme a força,
+        // o cobrador busca a bola, se abaixa para pegar com a mão (pegar_bola_chao) e coloca na linha (futsal) ou cobra com as mãos (campo)!
         sp.setupTimer -= dt;
+        const primaryTaker = sp.takers[0];
+        const adBoardZ = this.B.halfWidth + (this.isField ? 4.2 : 2.35);
+        const adBoardX = this.B.halfLength + (this.isField ? 4.5 : 2.45);
+
+        if (isFetchKind && sp.fetchStage === 'fetch') {
+          sp.fetchMaxWait -= dt;
+          // Física viva da bola fora da linha até bater e rebater na placa de publicidade (lateral ou fundo)!
+          this.ballVel.y -= 16.5 * dt;
+          this.ballPos.addScaledVector(this.ballVel, dt);
+          if (this.ballPos.y < 0.13) {
+            this.ballPos.y = 0.13;
+            if (Math.abs(this.ballVel.y) > 1.1) this.ballVel.y = -this.ballVel.y * 0.54;
+            else this.ballVel.y = 0;
+            this.ballVel.x *= Math.pow(0.32, dt);
+            this.ballVel.z *= Math.pow(0.32, dt);
+          }
+          // Colisão com placa lateral (Z)
+          if (Math.abs(this.ballPos.z) >= adBoardZ) {
+            const sgn = Math.sign(this.ballPos.z || 1);
+            this.ballPos.z = sgn * adBoardZ;
+            const impactSpd = Math.abs(this.ballVel.z);
+            this.ballVel.z = -sgn * impactSpd * 0.52;
+            this.ballVel.x *= 0.72;
+            if (impactSpd > 2.2) {
+              this.ballVel.y = Math.max(this.ballVel.y * 0.4, Math.min(2.2, impactSpd * 0.16));
+              if (!sp.adBoardHit) {
+                sp.adBoardHit = true;
+                this.sfx('playKick', 0.55);
+              }
+            }
+          }
+          // Colisão com placa de fundo atrás dos gols (X — escanteio!)
+          if (Math.abs(this.ballPos.x) >= adBoardX) {
+            const sgn = Math.sign(this.ballPos.x || 1);
+            this.ballPos.x = sgn * adBoardX;
+            const impactSpd = Math.abs(this.ballVel.x);
+            this.ballVel.x = -sgn * impactSpd * 0.52;
+            this.ballVel.z *= 0.72;
+            if (impactSpd > 2.2) {
+              this.ballVel.y = Math.max(this.ballVel.y * 0.4, Math.min(2.2, impactSpd * 0.16));
+              if (!sp.adBoardHit) {
+                sp.adBoardHit = true;
+                this.sfx('playKick', 0.55);
+              }
+            }
+          }
+          this.ballMesh.rotation.x += this.ballVel.z * dt * 3.0;
+          this.ballMesh.rotation.z -= this.ballVel.x * dt * 3.0;
+
+          // Se a bola rebatida na placa entrou de volta em campo e está desacelerando quase parando:
+          // o jogador em campo mais próximo vai até ela e chuta de volta para o cobrador!
+          const curBallSpd = Math.hypot(this.ballVel.x, this.ballVel.z);
+          const ballBackInField = Math.abs(this.ballPos.z) < this.B.halfWidth - 0.35 && Math.abs(this.ballPos.x) < this.B.halfLength - 0.35;
+          if (sp.adBoardHit && !sp.helperPassDone && !sp.helperPlayer && ballBackInField && curBallSpd < 3.6) {
+            const candidates = this.players.filter((pl) => !pl.isGK && pl !== primaryTaker);
+            candidates.sort((a, b) => Math.hypot(a.pos.x - this.ballPos.x, a.pos.z - this.ballPos.z) - Math.hypot(b.pos.x - this.ballPos.x, b.pos.z - this.ballPos.z));
+            if (candidates[0] && Math.hypot(candidates[0].pos.x - this.ballPos.x, candidates[0].pos.z - this.ballPos.z) < (this.isField ? 12.0 : 6.5)) {
+              sp.helperPlayer = candidates[0];
+              sp.fetchMaxWait = Math.max(sp.fetchMaxWait, 3.2);
+            }
+          }
+        }
+
         this.players.forEach((p) => {
+          // Jogador em campo mais próximo chuta a bola rebatida de volta para o cobrador (lateral ou escanteio)!
+          if (isFetchKind && sp.fetchStage === 'fetch' && sp.helperPlayer === p) {
+            const dx = this.ballPos.x - p.pos.x;
+            const dz = this.ballPos.z - p.pos.z;
+            const d = Math.hypot(dx, dz);
+            if (d < 0.90) {
+              const tx = primaryTaker ? primaryTaker.pos.x : sp.spot.x;
+              const tz = primaryTaker ? primaryTaker.pos.z : sp.spot.z;
+              const kx = tx - this.ballPos.x;
+              const kz = tz - this.ballPos.z;
+              const kd = Math.max(0.4, Math.hypot(kx, kz));
+              const passSpd = clamp(kd * 1.35 + 2.8, 5.5, 10.5);
+              this.ballVel.set((kx / kd) * passSpd, 1.15, (kz / kd) * passSpd);
+              p.facing = Math.atan2(kx, kz);
+              p.animId = 'passe_curto_chapa';
+              p.animTime = 0;
+              p.vel.multiplyScalar(0.3);
+              this.sfx('playPass', 0.45);
+              sp.helperPassDone = true;
+              sp.helperPlayer = null;
+            } else {
+              const spd = 5.4;
+              p.vel.x = THREE.MathUtils.lerp(p.vel.x, (dx / d) * spd, Math.min(1, dt * 6.5));
+              p.vel.z = THREE.MathUtils.lerp(p.vel.z, (dz / d) * spd, Math.min(1, dt * 6.5));
+              p.pos.addScaledVector(p.vel, dt);
+              this.clampPlayerToCourt(p);
+              p.facing = Math.atan2(dx, dz);
+              p.animId = Math.hypot(p.vel.x, p.vel.z) > 4.2 ? 'correndo' : 'andando';
+            }
+            return;
+          }
+
+          // Fluxo especial do cobrador (lateral ou escanteio): buscar bola -> abaixar e pegar -> voltar correndo à marca -> colocar no chão (futsal/escanteio)
+          if (isFetchKind && p === primaryTaker) {
+            if (sp.fetchStage === 'fetch') {
+              // Se um jogador em campo está indo devolver a bola rebatida, o cobrador já se posiciona perto da linha esperando!
+              const targetX = sp.helperPlayer ? p.setPieceTarget.x : clamp(this.ballPos.x, -adBoardX + 0.35, adBoardX - 0.35);
+              const targetZ = sp.helperPlayer ? p.setPieceTarget.z : clamp(this.ballPos.z, -adBoardZ + 0.35, adBoardZ - 0.35);
+              const dx = targetX - p.pos.x;
+              const dz = targetZ - p.pos.z;
+              const d = Math.hypot(dx, dz);
+              const dBall = Math.hypot(this.ballPos.x - p.pos.x, this.ballPos.z - p.pos.z);
+              const ballSpd = Math.hypot(this.ballVel.x, this.ballVel.z);
+              if ((!sp.helperPlayer && dBall < 0.92 && ballSpd < 7.5 && this.ballPos.y < 1.1) || sp.fetchMaxWait <= 0) {
+                sp.fetchStage = 'pickup';
+                sp.fetchTimer = 0.66;
+                sp.helperPlayer = null;
+                this.ballVel.set(0, 0, 0);
+                this.ballPos.y = 0.13;
+                p.vel.set(0, 0, 0);
+                p.facing = Math.atan2(this.ballPos.x - p.pos.x, this.ballPos.z - p.pos.z);
+                p.animId = 'pegar_bola_chao';
+                p.animTime = 0;
+              } else if (d > 0.25) {
+                const spd = d > 2.0 ? 5.8 : 4.4;
+                p.vel.x = THREE.MathUtils.lerp(p.vel.x, (dx / Math.max(0.1, d)) * spd, Math.min(1, dt * 6.5));
+                p.vel.z = THREE.MathUtils.lerp(p.vel.z, (dz / Math.max(0.1, d)) * spd, Math.min(1, dt * 6.5));
+                p.pos.addScaledVector(p.vel, dt);
+                p.pos.x = clamp(p.pos.x, -adBoardX + 0.25, adBoardX - 0.25);
+                p.pos.z = clamp(p.pos.z, -adBoardZ + 0.25, adBoardZ - 0.25);
+                p.facing = Math.atan2(dx, dz);
+                p.animId = Math.hypot(p.vel.x, p.vel.z) > 4.4 ? 'correndo' : 'andando';
+              } else {
+                p.vel.multiplyScalar(0.7);
+                p.facing = Math.atan2(this.ballPos.x - p.pos.x, this.ballPos.z - p.pos.z);
+                p.animId = 'idle';
+              }
+              return;
+            }
+            if (sp.fetchStage === 'pickup') {
+              sp.fetchTimer -= dt;
+              p.vel.multiplyScalar(0.7);
+              p.animId = 'pegar_bola_chao';
+              const lift = clamp(1 - sp.fetchTimer / 0.66, 0, 1);
+              this.ballPos.set(
+                p.pos.x + Math.sin(p.facing) * 0.34,
+                0.13 + Math.max(0, (lift - 0.45) * 1.8) * 0.95,
+                p.pos.z + Math.cos(p.facing) * 0.34
+              );
+              if (sp.fetchTimer <= 0) {
+                sp.fetchStage = 'carry';
+              }
+              return;
+            }
+            if (sp.fetchStage === 'carry') {
+              const dx = p.setPieceTarget.x - p.pos.x;
+              const dz = p.setPieceTarget.z - p.pos.z;
+              const d = Math.hypot(dx, dz);
+              if (d > 0.30) {
+                // Volta CORRENDO para a posição de cobrança, na mesma velocidade com que buscou a bola!
+                const spd = d > 1.6 ? 5.8 : 4.2;
+                p.vel.x = THREE.MathUtils.lerp(p.vel.x, (dx / d) * spd, Math.min(1, dt * 6.5));
+                p.vel.z = THREE.MathUtils.lerp(p.vel.z, (dz / d) * spd, Math.min(1, dt * 6.5));
+                p.pos.addScaledVector(p.vel, dt);
+                p.facing = Math.atan2(dx, dz);
+                p.animId = 'gk_andando_bola_mao';
+                p.animTime += dt * 0.65; // passos mais rápidos acompanhando a corrida com a bola nas mãos!
+                this.ballPos.set(p.pos.x + Math.sin(p.facing) * 0.34, 1.08, p.pos.z + Math.cos(p.facing) * 0.34);
+              } else {
+                p.vel.set(0, 0, 0);
+                p.pos.copy(p.setPieceTarget);
+                p.facing = sp.aimAngle;
+                if (sp.kind === 'corner' || !this.isField) {
+                  // Escanteio ou lateral no Futsal: abaixa rapidamente para colocar a bola na marca/linha!
+                  sp.fetchStage = 'place';
+                  sp.fetchTimer = 0.44;
+                  p.animId = 'pegar_bola_chao';
+                  p.animTime = 0;
+                } else {
+                  sp.fetchStage = 'done';
+                }
+              }
+              return;
+            }
+            if (sp.fetchStage === 'place') {
+              sp.fetchTimer -= dt;
+              p.vel.set(0, 0, 0);
+              p.animId = 'pegar_bola_chao';
+              this.ballPos.set(sp.spot.x, 0.13, sp.spot.z);
+              if (sp.fetchTimer <= 0) {
+                sp.fetchStage = 'done';
+                p.animId = 'idle_bola';
+              }
+              return;
+            }
+          }
+
+          // Na cobrança de falta, às vezes o cobrador se abaixa (pegar_bola_chao) para reposicionar a bola no ponto!
+          if (sp.kind === 'foul' && p === primaryTaker && sp.foulAdjustBall && !sp.foulAdjustDone) {
+            const dSpot = p.pos.distanceTo(p.setPieceTarget);
+            if (dSpot <= 0.35) {
+              sp.foulAdjustTimer -= dt;
+              p.vel.multiplyScalar(0.7);
+              p.facing = Math.atan2(sp.spot.x - p.pos.x, sp.spot.z - p.pos.z);
+              p.animId = 'pegar_bola_chao';
+              if (sp.foulAdjustTimer <= 0) {
+                sp.foulAdjustDone = true;
+                p.animId = 'idle';
+              }
+              return;
+            }
+          }
+
           const dx = p.setPieceTarget.x - p.pos.x;
           const dz = p.setPieceTarget.z - p.pos.z;
           const d = Math.hypot(dx, dz);
@@ -2412,11 +2755,10 @@
           }
         });
 
-        const primaryTaker = sp.takers[0];
-        const takerArrived = !primaryTaker || primaryTaker.pos.distanceTo(primaryTaker.setPieceTarget) < 0.55;
-        const readyToStart = sp.kind === 'throwin'
-          ? (sp.setupTimer <= 0 && (takerArrived || sp.setupTimer <= -2.6))
-          : (sp.setupTimer <= 0);
+        const foulReady = !(sp.kind === 'foul' && sp.foulAdjustBall && !sp.foulAdjustDone && sp.setupTimer > -1.2);
+        const readyToStart = isFetchKind
+          ? (sp.fetchStage === 'done')
+          : (sp.setupTimer <= 0 && foulReady);
 
         if (readyToStart) {
           this.phase = 'setpiece_ready';
@@ -2622,7 +2964,7 @@
       const capFactor = p.maxStamina >= 55 ? 1.0 : (0.78 + ((p.maxStamina - 18) / 37) * 0.22);
       const curFactor = p.stamina >= 35 ? 1.0 : (0.82 + (p.stamina / 35) * 0.18);
       const fatigueSpeedMult = clamp(capFactor * curFactor, 0.66, 1.0);
-      const baseSpeed = (4.9 + ((p.data.sprintSpeed || 78) / 100) * 2.2) * fatigueSpeedMult;
+      const baseSpeed = (3.8 + ((p.data.sprintSpeed || 78) / 100) * 1.65) * fatigueSpeedMult;
 
       if (isHuman) {
         // Na saída de bola, o cobrador aguarda o toque obrigatório sem sair andando da marca central
@@ -2653,9 +2995,9 @@
         // Bônus do turbo também reduz quando o teto de stamina está desgastado
         const turboEfficiency = clamp((p.maxStamina - 15) / 60, 0.35, 1.0);
         const sprintMult = superSprinting
-          ? (1.0 + 0.72 * turboEfficiency)
+          ? (1.0 + 0.92 * turboEfficiency)
           : sprinting
-            ? (1.0 + 0.38 * turboEfficiency)
+            ? (1.0 + 0.56 * turboEfficiency)
             : 1.0;
         const mult = sprintMult * (p.dribbleBoost > 0 ? 1.24 : 1.0) * (jockey ? 0.78 : 1.0);
         // Se este jogador está recebendo um passe assistido (não é enfiada de E solto), ajusta automaticamente para dominar no pé!

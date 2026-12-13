@@ -32,6 +32,8 @@
       this.crowdFadeTimer = null;
       this.crowdMode = null; // 'field' | 'court'
       this.fileCooldowns = {};
+      this.activeSfx = new Set();
+      this._pausedCrowd = null;
     }
 
     playAudioFile(path, vol, cooldownMs) {
@@ -44,7 +46,11 @@
         const audio = new Audio(path);
         audio.volume = Math.max(0, Math.min(1, (vol || 0.5) * this.settings.sfxVol));
         audio.playbackRate = 0.94 + Math.random() * 0.14;
-        audio.play().catch(() => {});
+        this.activeSfx.add(audio);
+        const cleanup = () => this.activeSfx.delete(audio);
+        audio.addEventListener('ended', cleanup);
+        audio.addEventListener('error', cleanup);
+        audio.play().catch(cleanup);
       } catch (e) {
         // ignore playback errors before interaction
       }
@@ -113,7 +119,7 @@
       if (this.crowdAudio) {
         this.crowdAudio.volume = this.settings.crowdOn ? Math.max(0, Math.min(1, this.settings.crowdVol)) : 0;
         if (!this.settings.crowdOn && !this.crowdAudio.paused) this.crowdAudio.pause();
-        else if (this.settings.crowdOn && this.crowdAudio.paused && this.crowdMode) this.crowdAudio.play().catch(() => {});
+        else if (this.settings.crowdOn && this.crowdAudio.paused && this.crowdMode && !this._pausedCrowd) this.crowdAudio.play().catch(() => {});
       }
       if (this.crowdStartAudio) {
         this.crowdStartAudio.volume = this.settings.crowdOn ? Math.max(0, Math.min(1, this.settings.crowdVol)) : 0;
@@ -372,7 +378,45 @@
       this.startCrowdIntro();
     }
 
+    pauseAllMatchAudio() {
+      // Para todos os efeitos sonoros ativos da partida
+      this.activeSfx.forEach((a) => {
+        try { a.pause(); a.currentTime = 0; } catch (e) {}
+      });
+      this.activeSfx.clear();
+
+      // Pausa torcida / ambiente da partida (crowd_start, supporters, city)
+      this._pausedCrowd = {
+        start: !!(this.crowdStartAudio && !this.crowdStartAudio.paused),
+        main: !!(this.crowdAudio && !this.crowdAudio.paused)
+      };
+      if (this.crowdStartAudio && !this.crowdStartAudio.paused) {
+        try { this.crowdStartAudio.pause(); } catch (e) {}
+      }
+      if (this.crowdAudio && !this.crowdAudio.paused) {
+        try { this.crowdAudio.pause(); } catch (e) {}
+      }
+      if (this.ctx && this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
+      }
+    }
+
+    resumeAllMatchAudio() {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      if (this.settings.crowdOn && this._pausedCrowd) {
+        if (this.crowdAudio) {
+          this.crowdAudio.play().catch(() => {});
+        } else if (this.crowdStartAudio) {
+          this.crowdStartAudio.play().catch(() => {});
+        }
+      }
+      this._pausedCrowd = null;
+    }
+
     stopCrowd() {
+      this._pausedCrowd = null;
       this.crowdMode = null;
       if (this.crowdFadeTimer) {
         clearInterval(this.crowdFadeTimer);
